@@ -6,7 +6,7 @@ const STYLE_ID = 'dsh-default-models-styles';
 
 const CSS_TEXT = `
 .dsh-dm-card {
-  margin-top: 20px;
+  margin-top: 0;
   padding: 16px 18px;
   border-radius: var(--dsw-radius-lg, 12px);
   background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.06)));

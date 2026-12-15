@@ -625,7 +625,8 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   };
 
   plugin.apply(mockClientCtx);
-  assert.ok(registeredSlots.some((s) => s.name === 'settings.models.footer'));
+  assert.ok(registeredSlots.some((s) => s.name === 'settings.section' && s.id === 'default-models'));
+  assert.ok(registeredSlots.some((s) => s.name === 'settings.section.icon' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
   assert.ok(registeredSlots.some((s) => s.name === 'contextMenu.icon' && s.key === 'default-models.icon'));
   const wsMenu = registeredMenus.find((m) => m.target === 'workspace' && m.id === 'default-models.workspace');

@@ -32,13 +32,42 @@ export function createClientPlugin(React, ReactDOM) {
       // Kick off an initial non-blocking load so context menus have fresh data ready.
       store.load(true).catch(() => {});
 
-      // 1. Mount into Settings -> Models footer (official slot).
+      // 1. Mount into its own standalone Settings section ("设置 → 默认模型").
       ctx.inject(['slots'], (scope) => {
-        scope.slots.inject('settings.models.footer', () =>
+        scope.slots.inject('settings.section.icon', () =>
           scope.slots.register(
             {
-              name: 'settings.models.footer',
-              id: 'dsh-default-models.settings',
+              name: 'settings.section.icon',
+              id: 'default-models',
+            },
+            function DefaultModelsNavIcon({ size = 16 }) {
+              return React.createElement(
+                'svg',
+                {
+                  width: size,
+                  height: size,
+                  viewBox: '0 0 16 16',
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.4,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                  'aria-hidden': 'true',
+                },
+                React.createElement('circle', { cx: 8, cy: 8, r: 5.5 }),
+                React.createElement('circle', { cx: 8, cy: 8, r: 2 }),
+              );
+            },
+          ),
+        );
+
+        scope.slots.inject('settings.section', () =>
+          scope.slots.register(
+            {
+              name: 'settings.section',
+              id: 'default-models',
+              order: 12,
+              label: () => '默认模型',
             },
             SettingsPanel,
           ),

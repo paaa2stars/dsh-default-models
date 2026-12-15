@@ -165,12 +165,16 @@ else
 fi
 
 # Step 3: Install via official `dsh plugin` CLI using a relative file: spec
+# Prefer --offline first since this plugin has zero external dependencies and avoids
+# transient network failures on unrelated remote plugins in the profile.
 say "通过 dsh plugin 安装并自动挂载 bundle..."
-"$DSH_BIN" plugin --profile "$PROFILE_NAME" add "file:$TARBALL_REL"
+if ! "$DSH_BIN" plugin --profile "$PROFILE_NAME" add --offline "file:$TARBALL_REL" 2>/dev/null; then
+  "$DSH_BIN" plugin --profile "$PROFILE_NAME" add --prefer-offline "file:$TARBALL_REL"
+fi
 
 say "安装完成！"
 say "请重启 DeepSeek Harness（或重启对应的 dsh 进程）使插件生效。"
 say "生效后可在以下位置配置："
-say "  • 全局固定默认 & 总览：设置 → 模型（页面底部「默认模型策略」）"
+say "  • 全局固定默认 & 总览：设置 → 默认模型"
 say "  • 单个工作区默认：左侧栏工作区「…」/ 右键菜单 → 默认模型"
 say "  • 定时任务默认 & 单任务覆写：「自动化任务」页头 & 任务编辑区"
