@@ -76,10 +76,8 @@ TARBALL_PATH="$PROFILE_DIR/.local-plugins/$PKG_NAME.tgz"
 say "从 profile '$PROFILE_NAME' 卸载 $PKG_NAME..."
 "$DSH_BIN" plugin --profile "$PROFILE_NAME" remove "$PKG_NAME" || true
 
-if [ -f "$TARBALL_PATH" ]; then
-  rm -f "$TARBALL_PATH"
-  say "已清理本地打包文件: $TARBALL_PATH"
-fi
+rm -f "$PROFILE_DIR/.local-plugins/$PKG_NAME.tgz" "$PROFILE_DIR/.local-plugins/$PKG_NAME"-*.tgz
+say "已清理本地打包文件"
 
 if [ "$PURGE_CONFIG" = true ]; then
   CFG_PATH="$DSH_HOME/storages/default-models.json"

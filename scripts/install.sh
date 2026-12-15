@@ -125,8 +125,6 @@ NODE_BIN="$(detect_node_cmd)"
 PROFILE_DIR="$DSH_HOME/profiles/$PROFILE_NAME"
 LOCAL_PLUGINS_REL=".local-plugins"
 LOCAL_PLUGINS_DIR="$PROFILE_DIR/$LOCAL_PLUGINS_REL"
-TARBALL_REL="$LOCAL_PLUGINS_REL/$PKG_NAME.tgz"
-TARBALL_PATH="$PROFILE_DIR/$TARBALL_REL"
 
 say "仓库目录: $REPO_DIR"
 say "DSH CLI : $DSH_BIN"
@@ -134,8 +132,8 @@ say "Profile : $PROFILE_NAME ($PROFILE_DIR)"
 
 if [ "$DRY_RUN" = true ]; then
   say "[dry-run] 1. $NODE_BIN \"$REPO_DIR/scripts/build.mjs\""
-  say "[dry-run] 2. 打包为 \"$TARBALL_PATH\""
-  say "[dry-run] 3. \"$DSH_BIN\" plugin --profile \"$PROFILE_NAME\" add \"file:$TARBALL_REL\""
+  say "[dry-run] 2. 打包为 \"$LOCAL_PLUGINS_DIR/$PKG_NAME-<hash>.tgz\""
+  say "[dry-run] 3. \"$DSH_BIN\" plugin --profile \"$PROFILE_NAME\" add --offline \"file:$LOCAL_PLUGINS_REL/$PKG_NAME-<hash>.tgz\""
   exit 0
 fi
 
@@ -145,29 +143,47 @@ say "构建插件产物..."
 "$NODE_BIN" --check "$REPO_DIR/lib/index.js"
 "$NODE_BIN" --check "$REPO_DIR/lib/client.js"
 
-# Step 2: Pack clean tarball into profile-local directory (keeps profile package.json path-portable)
+# Step 2: Pack clean content-hashed tarball into profile-local directory.
+# Content-hashed filename guarantees pnpm always unpacks fresh changes (never reuses stale cache)
+# while keeping profile package.json completely path-portable (relative file: path).
 mkdir -p "$LOCAL_PLUGINS_DIR"
 TMP_STAGE="$(mktemp -d)"
 trap 'rm -rf "$TMP_STAGE"' EXIT
 
 say "打包插件压缩包..."
+STAGED_TGZ=""
 if command -v npm >/dev/null 2>&1; then
   PACKED_NAME="$(cd "$REPO_DIR" && npm pack --silent --pack-destination "$TMP_STAGE" | tail -n 1)"
   [ -f "$TMP_STAGE/$PACKED_NAME" ] || die "npm pack 未生成预期的 .tgz 文件"
-  mv -f "$TMP_STAGE/$PACKED_NAME" "$TARBALL_PATH"
+  STAGED_TGZ="$TMP_STAGE/$PACKED_NAME"
 else
-  # Pure tar fallback when npm is absent (creates standard npm package/ tarball layout).
   mkdir -p "$TMP_STAGE/package"
   cp -R "$REPO_DIR/package.json" "$REPO_DIR/cordis.patch.yml" "$REPO_DIR/lib" "$REPO_DIR/src" "$TMP_STAGE/package/"
   [ -f "$REPO_DIR/README.md" ] && cp "$REPO_DIR/README.md" "$TMP_STAGE/package/"
   [ -f "$REPO_DIR/LICENSE" ] && cp "$REPO_DIR/LICENSE" "$TMP_STAGE/package/"
-  tar -czf "$TARBALL_PATH" -C "$TMP_STAGE" package
+  STAGED_TGZ="$TMP_STAGE/$PKG_NAME.tgz"
+  tar -czf "$STAGED_TGZ" -C "$TMP_STAGE" package
 fi
+
+CONTENT_HASH="$("$NODE_BIN" -e '
+const fs = require("fs");
+const crypto = require("crypto");
+const h = crypto.createHash("sha256");
+for (const p of process.argv.slice(1)) h.update(fs.readFileSync(p));
+process.stdout.write(h.digest("hex").slice(0, 8));
+' "$REPO_DIR/package.json" "$REPO_DIR/lib/index.js" "$REPO_DIR/lib/client.js")"
+
+TARBALL_REL="$LOCAL_PLUGINS_REL/$PKG_NAME-$CONTENT_HASH.tgz"
+TARBALL_PATH="$PROFILE_DIR/$TARBALL_REL"
+
+# Remove previous tarballs of this plugin so stale files do not accumulate
+rm -f "$LOCAL_PLUGINS_DIR/$PKG_NAME.tgz" "$LOCAL_PLUGINS_DIR/$PKG_NAME"-*.tgz
+mv -f "$STAGED_TGZ" "$TARBALL_PATH"
 
 # Step 3: Install via official `dsh plugin` CLI using a relative file: spec
 # Prefer --offline first since this plugin has zero external dependencies and avoids
 # transient network failures on unrelated remote plugins in the profile.
-say "通过 dsh plugin 安装并自动挂载 bundle..."
+say "通过 dsh plugin 安装并自动挂载 bundle ($TARBALL_REL)..."
 if ! "$DSH_BIN" plugin --profile "$PROFILE_NAME" add --offline "file:$TARBALL_REL" 2>/dev/null; then
   "$DSH_BIN" plugin --profile "$PROFILE_NAME" add --prefer-offline "file:$TARBALL_REL"
 fi
