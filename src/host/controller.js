@@ -1,0 +1,495 @@
+/**
+ * Host runtime controller for dsh-default-models.
+ *
+ * Responsibilities:
+ *   1. Pin/lock global `agentDefaultModel` so ad-hoc session switches do not overwrite it.
+ *   2. Apply workspace/global default model on `agent/created` for fresh blank sessions.
+ *   3. Apply schedule task / schedule default model on `schedule/resolve-agent` and
+ *      `agent/inbox/inserted` (when `message.source.kind === 'schedule'`).
+ *   4. Keep live untouched blank sessions synced when workspace/global defaults change.
+ */
+
+import { normalizePathKey, normalizeSelection, sameSelection } from '../shared/schema.js';
+import { resolveCandidates } from '../shared/resolver.js';
+import {
+  extractScheduleIdsFromMessage,
+  findTasksForSession,
+  summarizeScheduleEntry,
+} from './schedule-match.js';
+
+export class DefaultModelsController {
+  /**
+   * @param {any} ctx - Cordis host context
+   * @param {import('./store.js').DefaultModelsStore} store
+   */
+  constructor(ctx, store) {
+    this.ctx = ctx;
+    this.store = store;
+    /** @type {((next: any) => Promise<void>) | null} */
+    this.originalSaveSelection = null;
+    /** @type {Map<string, any>} */
+    this.liveAgents = new Map();
+    /** @type {Set<string>} */
+    this.userTouchedSessions = new Set();
+    /** @type {Map<string, number>} */
+    this.recentlyAppliedScheduleAt = new Map();
+  }
+
+  /**
+   * Wire all Cordis hooks and service injections.
+   */
+  mount() {
+    const { ctx } = this;
+
+    // 1. Lock agentDefaultModel.saveSelection when pinned global default is enabled.
+    ctx.inject(['agentDefaultModel'], (scope) => {
+      const service = scope.agentDefaultModel;
+      const originalMethod = service.saveSelection;
+      const boundOriginal = originalMethod.bind(service);
+      this.originalSaveSelection = boundOriginal;
+
+      service.saveSelection = async (next) => {
+        const cfg = this.store.getSnapshot();
+        if (cfg.globalDefault?.enabled && cfg.globalDefault?.selection) {
+          this.logDebug(
+            `blocked overwrite of pinned global default (${cfg.globalDefault.selection.provider}/${cfg.globalDefault.selection.model}) by session switch to ${next?.provider}/${next?.model}`,
+          );
+          return;
+        }
+        return boundOriginal(next);
+      };
+
+      scope.effect(() => () => {
+        if (service.saveSelection !== originalMethod) {
+          service.saveSelection = originalMethod;
+        }
+        if (this.originalSaveSelection === boundOriginal) {
+          this.originalSaveSelection = null;
+        }
+      });
+
+      // On startup, align host agentDefaultModel with pinned global default if enabled.
+      const cfg = this.store.getSnapshot();
+      if (cfg.globalDefault?.enabled && cfg.globalDefault?.selection) {
+        this.syncPinnedGlobalToHost(cfg.globalDefault.selection).catch((err) => {
+          this.logWarn(`failed to sync pinned global default on startup: ${String(err)}`);
+        });
+      }
+    });
+
+    // 2. Track live agents and apply workspace/global/schedule defaults on agent/created.
+    ctx.on('agent/created', async ({ agent }) => {
+      if (!agent?.id) return;
+      this.liveAgents.set(agent.id, agent);
+
+      if (agent.session?.header?.origin === 'subagent') return;
+
+      const isBlank = this.isBlankSession(agent);
+      if (!isBlank) return;
+
+      const cwd = this.getAgentCwd(agent);
+      const workspaceId = await this.resolveWorkspaceIdByCwd(cwd);
+      const scheduleTasks = await this.lookupScheduleTasksForSession(agent.id);
+      const taskIds = scheduleTasks
+        .map((t) => t?.record?.id ?? t?.id)
+        .filter((id) => typeof id === 'string' && id.length > 0);
+
+      const isSchedule = taskIds.length > 0;
+      await this.applyResolvedModel(agent, {
+        isSchedule,
+        taskIds,
+        workspaceId,
+        cwd,
+        allowFallbackOnNonBlank: false,
+      });
+    });
+
+    ctx.on('agent/disposed', ({ agent }) => {
+      if (agent?.id) {
+        this.liveAgents.delete(agent.id);
+        this.userTouchedSessions.delete(agent.id);
+        this.recentlyAppliedScheduleAt.delete(agent.id);
+      }
+    });
+
+    // 3. Hook schedule/resolve-agent waterfall (runs right before scheduled message delivery).
+    ctx.on('schedule/resolve-agent', async (sessionId, next) => {
+      const agent = await next();
+      if (!agent) return agent;
+
+      this.liveAgents.set(agent.id, agent);
+      const cwd = this.getAgentCwd(agent);
+      const workspaceId = await this.resolveWorkspaceIdByCwd(cwd);
+      const scheduleTasks = await this.lookupScheduleTasksForSession(sessionId);
+      const taskIds = scheduleTasks
+        .map((t) => t?.record?.id ?? t?.id)
+        .filter((id) => typeof id === 'string' && id.length > 0);
+
+      const isBlank = this.isBlankSession(agent);
+      await this.applyResolvedModel(agent, {
+        isSchedule: true,
+        taskIds,
+        workspaceId,
+        cwd,
+        // For reused existing sessions, only override if a schedule-specific rule is configured.
+        requireScheduleRule: !isBlank,
+      });
+      this.recentlyAppliedScheduleAt.set(agent.id, Date.now());
+      return agent;
+    });
+
+    // 4. Synchronous refinement on agent/inbox/inserted for exact schedule_id in reminder framing.
+    ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+      if (!agent || !message || message.source?.kind !== 'schedule') return;
+      const taskIds = extractScheduleIdsFromMessage(message);
+      const cwd = this.getAgentCwd(agent);
+      const isBlank = this.isBlankSession(agent);
+      const cfg = this.store.getSnapshot();
+      const workspaceId = this.resolveWorkspaceIdByCwdSync(cwd);
+      const candidates = resolveCandidates(cfg, {
+        isSchedule: true,
+        taskIds,
+        workspaceId,
+        cwd,
+      });
+
+      const chosen = !isBlank
+        ? candidates.find((c) => c.source === 'schedule-task' || c.source === 'schedule-default')
+        : candidates[0];
+
+      if (!chosen) return;
+      try {
+        agent.model?.select?.(chosen.selection);
+      } catch (err) {
+        this.logWarn(`failed to select schedule model synchronously on inbox insert: ${String(err)}`);
+      }
+    });
+  }
+
+  /**
+   * Check whether an agent's session is still blank (no prior model selection or LLM request).
+   * @param {any} agent
+   */
+  isBlankSession(agent) {
+    try {
+      const recorded = agent?.model?.recordedSelection?.();
+      const reqHeader = agent?.session?.requestHeader?.();
+      return recorded === null && reqHeader === undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Check whether an agent's session has not yet executed any LLM request (0 turns).
+   * @param {any} agent
+   */
+  hasNoCompletedOrStartedRequests(agent) {
+    try {
+      return agent?.session?.requestHeader?.() === undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /** @param {any} agent */
+  getAgentCwd(agent) {
+    return agent?.session?.header?.cwd ?? agent?.cwd ?? undefined;
+  }
+
+  /** @param {string | undefined} cwd */
+  async resolveWorkspaceIdByCwd(cwd) {
+    if (!cwd) return undefined;
+    const registry = this.ctx.get?.('workspaceRegistry');
+    if (registry && typeof registry.resolveByPath === 'function') {
+      try {
+        const ws = await registry.resolveByPath(cwd);
+        if (ws?.id) return ws.id;
+      } catch {
+        // Fall through to sync list scan.
+      }
+    }
+    return this.resolveWorkspaceIdByCwdSync(cwd);
+  }
+
+  /** @param {string | undefined} cwd */
+  resolveWorkspaceIdByCwdSync(cwd) {
+    if (!cwd) return undefined;
+    const normalizedCwd = normalizePathKey(cwd);
+    if (!normalizedCwd) return undefined;
+    const registry = this.ctx.get?.('workspaceRegistry');
+    if (registry && typeof registry.list === 'function') {
+      try {
+        const list = registry.list();
+        let bestId;
+        let bestLen = -1;
+        for (const ws of list) {
+          const wsPath = normalizePathKey(ws?.path);
+          if (!wsPath) continue;
+          const exact = normalizedCwd === wsPath;
+          const child = wsPath === '/' ? normalizedCwd.startsWith('/') : normalizedCwd.startsWith(`${wsPath}/`);
+          if ((exact || child) && wsPath.length > bestLen) {
+            bestLen = wsPath.length;
+            bestId = ws.id;
+          }
+        }
+        return bestId;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /** @param {string} sessionId */
+  async lookupScheduleTasksForSession(sessionId) {
+    const scheduleSvc = this.ctx.get?.('schedule');
+    if (!scheduleSvc || typeof scheduleSvc.catalog !== 'function') return [];
+    try {
+      const entries = await scheduleSvc.catalog();
+      return findTasksForSession(entries, sessionId);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Validate a selection against ctx.llm if available.
+   * @param {{ provider: string, model: string, reasoningEffort?: string }} selection
+   */
+  async isSelectionAvailable(selection) {
+    const llm = this.ctx.get?.('llm');
+    if (!llm || typeof llm.resolveCallConfig !== 'function') return true;
+    try {
+      await llm.resolveCallConfig(selection);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Resolve and apply the first valid candidate selection to an agent.
+   */
+  async applyResolvedModel(agent, opts) {
+    const cfg = this.store.getSnapshot();
+    let candidates = resolveCandidates(cfg, {
+      isSchedule: Boolean(opts.isSchedule),
+      taskIds: opts.taskIds,
+      workspaceId: opts.workspaceId,
+      cwd: opts.cwd,
+    });
+
+    if (opts.requireScheduleRule) {
+      candidates = candidates.filter((c) => c.source === 'schedule-task' || c.source === 'schedule-default');
+    }
+
+    for (const candidate of candidates) {
+      const available = await this.isSelectionAvailable(candidate.selection);
+      if (!available) {
+        this.logWarn(
+          `configured ${candidate.source} model ${candidate.selection.provider}/${candidate.selection.model} is unavailable; falling back to next tier`,
+        );
+        continue;
+      }
+      try {
+        agent.model?.select?.(candidate.selection);
+        this.logDebug(
+          `applied ${candidate.source} default (${candidate.selection.provider}/${candidate.selection.model}) to session ${agent.id}`,
+        );
+        return candidate;
+      } catch (err) {
+        this.logWarn(`failed to apply model ${candidate.selection.provider}/${candidate.selection.model}: ${String(err)}`);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Persist our pinned global default into DSH's own `agentDefaultModel` service
+   * so native consumers (e.g. cold boot, fork, headless) stay aligned.
+   * @param {{ provider: string, model: string, reasoningEffort?: string }} selection
+   */
+  async syncPinnedGlobalToHost(selection) {
+    const normalized = normalizeSelection(selection);
+    if (!normalized) return;
+    const service = this.ctx.get?.('agentDefaultModel');
+    if (!service || !this.originalSaveSelection) return;
+    const current = service.currentSelection?.();
+    if (sameSelection(current, normalized)) return;
+    const available = await this.isSelectionAvailable(normalized);
+    if (!available) {
+      this.logWarn(`skip syncing unavailable pinned global default ${normalized.provider}/${normalized.model}`);
+      return;
+    }
+    await this.originalSaveSelection(normalized);
+  }
+
+  /**
+   * Propagate updated workspace/global defaults to live blank (0-turn) sessions.
+   * Existing sessions that have already executed turns are never touched.
+   */
+  async refreshBlankLiveSessions(targetWorkspaceId) {
+    for (const [, agent] of this.liveAgents) {
+      if (!agent || agent.session?.header?.origin === 'subagent') continue;
+      if (!this.hasNoCompletedOrStartedRequests(agent)) continue;
+      const cwd = this.getAgentCwd(agent);
+      const wsId = await this.resolveWorkspaceIdByCwd(cwd);
+      if (targetWorkspaceId && wsId !== targetWorkspaceId) continue;
+      const applied = await this.applyResolvedModel(agent, {
+        isSchedule: false,
+        workspaceId: wsId,
+        cwd,
+      });
+      // If workspace override was cleared and global lock isn't enabled, fall back to host default.
+      if (!applied) {
+        const hostDef = this.getHostDefaultModel();
+        if (hostDef) {
+          try {
+            agent.model?.select?.(hostDef);
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Read the host's current `agentDefaultModel.currentSelection()`.
+   */
+  getHostDefaultModel() {
+    try {
+      const svc = this.ctx.get?.('agentDefaultModel');
+      const cur = svc?.currentSelection?.();
+      return normalizeSelection(cur);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * List registered workspaces from `ctx.workspaceRegistry`.
+   */
+  listWorkspaces() {
+    const registry = this.ctx.get?.('workspaceRegistry');
+    if (!registry || typeof registry.list !== 'function') return [];
+    try {
+      return registry.list().map((ws) => ({
+        id: ws.id,
+        title: ws.title,
+        path: ws.path,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * List scheduled tasks from `ctx.schedule`.
+   */
+  async listSchedules() {
+    const scheduleSvc = this.ctx.get?.('schedule');
+    if (!scheduleSvc || typeof scheduleSvc.catalog !== 'function') return [];
+    try {
+      const entries = await scheduleSvc.catalog();
+      return Array.isArray(entries) ? entries.map(summarizeScheduleEntry) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Build the provider/model catalog from `ctx.modelController` or `ctx.llm`.
+   */
+  async getModelCatalog() {
+    const modelController = this.ctx.get?.('modelController');
+    if (modelController && typeof modelController.catalog === 'function') {
+      try {
+        return await modelController.catalog();
+      } catch {
+        // Fall back to direct llm inspection.
+      }
+    }
+
+    const llm = this.ctx.get?.('llm');
+    if (!llm || typeof llm.listProviders !== 'function') {
+      return { groups: [], failures: [], defaultSelection: this.getHostDefaultModel() };
+    }
+
+    const providers = llm.listProviders();
+    const groups = [];
+    const failures = [];
+    for (const provider of providers) {
+      try {
+        const models = await llm.listModels(provider.id);
+        const entries = [];
+        for (const model of models) {
+          let reasoning;
+          try {
+            const info = await llm.resolveModelInfo(provider.id, model.id);
+            if (info?.reasoning) {
+              reasoning = {
+                efforts: (info.reasoning.efforts ?? []).map((e) => ({
+                  id: e.id,
+                  name: e.name,
+                  ...(e.description ? { description: e.description } : {}),
+                })),
+                ...(info.reasoning.defaultEffort ? { defaultEffort: info.reasoning.defaultEffort } : {}),
+              };
+            }
+          } catch {
+            // Optional reasoning metadata.
+          }
+          entries.push({
+            id: model.id,
+            name: model.name || model.id,
+            ...(reasoning ? { reasoning } : {}),
+          });
+        }
+        if (entries.length > 0) {
+          groups.push({ id: provider.id, name: provider.name || provider.id, models: entries });
+        }
+      } catch (err) {
+        failures.push({
+          id: provider.id,
+          name: provider.name || provider.id,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      groups,
+      failures,
+      defaultSelection: this.getHostDefaultModel(),
+    };
+  }
+
+  /**
+   * Build the full state payload for the UI.
+   */
+  async buildStatePayload() {
+    const [catalog, schedules] = await Promise.all([
+      this.getModelCatalog(),
+      this.listSchedules(),
+    ]);
+    return {
+      config: this.store.getSnapshot(),
+      hostDefault: this.getHostDefaultModel(),
+      workspaces: this.listWorkspaces(),
+      schedules,
+      catalog,
+    };
+  }
+
+  /** @param {string} msg */
+  logDebug(msg) {
+    this.ctx.logger?.debug?.(`dsh-default-models: ${msg}`);
+  }
+
+  /** @param {string} msg */
+  logWarn(msg) {
+    this.ctx.logger?.warn?.(`dsh-default-models: ${msg}`);
+  }
+}

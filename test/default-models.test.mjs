@@ -1,0 +1,637 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
+import vm from 'node:vm';
+
+import { normalizeConfig, normalizeSelection, sameSelection } from '../src/shared/schema.js';
+import { matchWorkspaceOverride, resolveCandidates, resolvePrimary } from '../src/shared/resolver.js';
+import { DefaultModelsStore } from '../src/host/store.js';
+import { extractScheduleIdsFromMessage, findTasksForSession } from '../src/host/schedule-match.js';
+import { DefaultModelsController } from '../src/host/controller.js';
+import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
+
+// --- Helpers for mocking Cordis host context & HTTP req/res ---
+
+function createMockContext({
+  hostDefault = { provider: 'antigravity', model: 'gemini-4-neon' },
+  workspaces = [],
+  schedules = [],
+  unavailableKeys = new Set(),
+} = {}) {
+  const listeners = new Map();
+  const disposers = [];
+
+  let currentDefault = { ...hostDefault };
+  const saveLog = [];
+  const agentDefaultModel = {
+    currentSelection: () => ({ ...currentDefault }),
+    saveSelection: async (next) => {
+      saveLog.push(next);
+      currentDefault = { ...next };
+    },
+  };
+
+  const services = new Map([
+    ['agentDefaultModel', agentDefaultModel],
+    [
+      'workspaceRegistry',
+      {
+        list: () => workspaces,
+        resolveByPath: async (cwd) => workspaces.find((w) => w.path === cwd) ?? null,
+      },
+    ],
+    [
+      'schedule',
+      {
+        catalog: async () => schedules,
+      },
+    ],
+    [
+      'llm',
+      {
+        resolveCallConfig: async (sel) => {
+          if (unavailableKeys.has(`${sel.provider}/${sel.model}`)) {
+            throw new Error('Model unavailable');
+          }
+          return { ok: true };
+        },
+      },
+    ],
+    [
+      'modelController',
+      {
+        catalog: async () => ({
+          groups: [
+            {
+              id: 'antigravity',
+              name: 'Antigravity',
+              models: [
+                {
+                  id: 'gemini-4-neon',
+                  name: 'Gemini 4 Neon',
+                  reasoning: {
+                    efforts: [
+                      { id: 'low', name: 'Low' },
+                      { id: 'high', name: 'High' },
+                    ],
+                    defaultEffort: 'high',
+                  },
+                },
+              ],
+            },
+            {
+              id: 'magpie',
+              name: 'Magpie',
+              models: [
+                { id: 'zcode/GLM-5.4', name: 'GLM-5.4' },
+                { id: 'kimi/k3.1-pro', name: 'Kimi K3.1 Pro' },
+              ],
+            },
+          ],
+          failures: [],
+          defaultSelection: { ...currentDefault },
+        }),
+      },
+    ],
+  ]);
+
+  const ctx = {
+    logger: { debug() {}, info() {}, warn() {} },
+    get(key) {
+      return services.get(key);
+    },
+    inject(deps, cb) {
+      const scope = {
+        effect(fn) {
+          const d = fn();
+          if (typeof d === 'function') disposers.push(d);
+        },
+      };
+      for (const dep of deps) {
+        if (!services.has(dep)) return;
+        scope[dep] = services.get(dep);
+      }
+      cb(scope);
+    },
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, []);
+      listeners.get(event).push(fn);
+      return () => {
+        const arr = listeners.get(event) || [];
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
+      };
+    },
+    async emitSerial(event, payload) {
+      for (const fn of listeners.get(event) || []) {
+        await fn(payload);
+      }
+    },
+    emitSync(event, payload) {
+      for (const fn of listeners.get(event) || []) {
+        fn(payload);
+      }
+    },
+    async runWaterfall(event, arg, baseNext) {
+      const fns = listeners.get(event) || [];
+      let idx = 0;
+      const dispatch = async () => {
+        if (idx >= fns.length) return baseNext();
+        const fn = fns[idx++];
+        return fn(arg, dispatch);
+      };
+      return dispatch();
+    },
+    dispose() {
+      for (const d of disposers) d();
+    },
+    _saveLog: saveLog,
+    _agentDefaultModel: agentDefaultModel,
+  };
+  return ctx;
+}
+
+function createMockAgent({ id, cwd, origin = 'user', recorded = null, hasRequest = false } = {}) {
+  let recordedSelection = recorded;
+  const selectCalls = [];
+  return {
+    id,
+    session: {
+      header: { id, cwd, origin },
+      requestHeader: () => (hasRequest ? { config: recordedSelection } : undefined),
+    },
+    model: {
+      recordedSelection: () => recordedSelection,
+      current: () => recordedSelection,
+      select: (sel) => {
+        recordedSelection = { ...sel };
+        selectCalls.push({ ...sel });
+      },
+    },
+    _selectCalls: selectCalls,
+  };
+}
+
+async function invokeHandler(handler, method, subpath, body) {
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  const req = Readable.from(payload ? [Buffer.from(payload)] : []);
+  req.method = method;
+  req.url = `${API_PREFIX}${subpath}`;
+
+  let statusCode = 200;
+  let headers = {};
+  const chunks = [];
+  const res = {
+    writeHead(status, hdrs) {
+      statusCode = status;
+      headers = hdrs || {};
+    },
+    end(chunk) {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    },
+  };
+
+  await handler(req, res);
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return { status: statusCode, headers, json: raw ? JSON.parse(raw) : null };
+}
+
+// --- Tests ---
+
+test('schema normalization & selection equality', () => {
+  assert.equal(normalizeSelection(null), null);
+  assert.equal(normalizeSelection({ provider: '', model: 'm' }), null);
+  assert.deepEqual(normalizeSelection({ provider: ' p ', model: ' m ', reasoningEffort: ' high ' }), {
+    provider: 'p',
+    model: 'm',
+    reasoningEffort: 'high',
+  });
+  assert.equal(
+    sameSelection({ provider: 'p', model: 'm' }, { provider: 'p', model: 'm', reasoningEffort: 'low' }),
+    false,
+  );
+  assert.equal(
+    sameSelection({ provider: 'p', model: 'm', reasoningEffort: 'high' }, { provider: 'p', model: 'm', reasoningEffort: 'high' }),
+    true,
+  );
+});
+
+test('priority resolution chain: schedule-task > schedule-default > workspace (longest prefix) > global', () => {
+  const cfg = normalizeConfig({
+    globalDefault: { enabled: true, selection: { provider: 'p', model: 'global-m' } },
+    scheduleDefault: { selection: { provider: 'p', model: 'sched-default-m' } },
+    workspaces: {
+      'ws-root': { path: '/repos', selection: { provider: 'p', model: 'ws-root-m' } },
+      'ws-app': { path: '/repos/app', selection: { provider: 'p', model: 'ws-app-m', reasoningEffort: 'high' } },
+    },
+    schedules: {
+      'sched-1': { selection: { provider: 'p', model: 'task-1-m' } },
+    },
+  });
+
+  // 1. Specific schedule task wins over everything
+  const c1 = resolvePrimary(cfg, { isSchedule: true, taskId: 'sched-1', cwd: '/repos/app/sub' });
+  assert.equal(c1.source, 'schedule-task');
+  assert.equal(c1.selection.model, 'task-1-m');
+
+  // 2. Unspecified schedule task falls back to scheduleDefault
+  const c2 = resolvePrimary(cfg, { isSchedule: true, taskId: 'sched-2', cwd: '/repos/app' });
+  assert.equal(c2.source, 'schedule-default');
+  assert.equal(c2.selection.model, 'sched-default-m');
+
+  // 3. Normal session in nested subdirectory matches longest workspace prefix
+  const c3 = resolvePrimary(cfg, { isSchedule: false, cwd: '/repos/app/packages/web' });
+  assert.equal(c3.source, 'workspace');
+  assert.equal(c3.key, 'ws-app');
+  assert.equal(c3.selection.model, 'ws-app-m');
+  assert.equal(c3.selection.reasoningEffort, 'high');
+
+  // 4. Normal session outside configured workspaces uses pinned global default
+  const c4 = resolvePrimary(cfg, { isSchedule: false, cwd: '/other/project' });
+  assert.equal(c4.source, 'global');
+  assert.equal(c4.selection.model, 'global-m');
+
+  // 5. Full candidate list preserves fallback order
+  const all = resolveCandidates(cfg, { isSchedule: true, taskId: 'sched-1', cwd: '/repos/app' });
+  assert.deepEqual(
+    all.map((x) => x.source),
+    ['schedule-task', 'schedule-default', 'workspace', 'global'],
+  );
+
+  // 6. Sibling path `/repos/app2` must NOT match `/repos/app`
+  const m = matchWorkspaceOverride(cfg.workspaces, { cwd: '/repos/app2' });
+  assert.equal(m.id, 'ws-root');
+});
+
+test('schedule message framing parser handles single and batch reminders', () => {
+  const single = {
+    source: { kind: 'schedule' },
+    content: [
+      {
+        type: 'text',
+        text: [
+          '[SCHEDULE REMINDER]',
+          'This is a scheduled message from the user',
+          'schedule_id_json: "schedule-abc-123"',
+          'occurrence_at: 2026-12-15T12:00:00.000Z',
+          'reminder_prompt_json: "run job"',
+        ].join('\n'),
+      },
+    ],
+  };
+  assert.deepEqual(extractScheduleIdsFromMessage(single), ['schedule-abc-123']);
+
+  const batch = {
+    source: { kind: 'schedule' },
+    content: [
+      {
+        type: 'text',
+        text: [
+          '[SCHEDULE REMINDER BATCH]',
+          'This is a scheduled message from the user',
+          'reminders_json: [{"schedule_id":"sched-a","occurrence_at":"t","reminder_prompt":"p1"},{"schedule_id":"sched-b","occurrence_at":"t","reminder_prompt":"p2"}]',
+        ].join('\n'),
+      },
+    ],
+  };
+  assert.deepEqual(extractScheduleIdsFromMessage(batch), ['sched-a', 'sched-b']);
+
+  // Non-schedule user messages return empty
+  assert.deepEqual(
+    extractScheduleIdsFromMessage({
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: 'schedule_id_json: "fake"' }],
+    }),
+    [],
+  );
+});
+
+test('store atomic persistence & reload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-test-'));
+  try {
+    const file = join(dir, 'storages', 'default-models.json');
+    const store = new DefaultModelsStore(file);
+    assert.equal(store.getSnapshot().globalDefault.enabled, false);
+
+    await store.update((draft) => {
+      draft.globalDefault = {
+        enabled: true,
+        selection: { provider: 'magpie', model: 'zcode/GLM-5.4', reasoningEffort: 'high' },
+      };
+      draft.workspaces['ws-1'] = {
+        path: '/work/demo',
+        title: 'demo',
+        selection: { provider: 'antigravity', model: 'gemini-4-neon' },
+      };
+    });
+
+    const store2 = new DefaultModelsStore(file);
+    const snap = store2.getSnapshot();
+    assert.equal(snap.globalDefault.enabled, true);
+    assert.equal(snap.globalDefault.selection.model, 'zcode/GLM-5.4');
+    assert.equal(snap.workspaces['ws-1'].selection.model, 'gemini-4-neon');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('controller: global lock blocks external saveSelection, workspace & schedule hooks route accurately', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-ctrl-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    await store.update((d) => {
+      d.globalDefault = {
+        enabled: true,
+        selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' },
+      };
+      d.scheduleDefault = {
+        selection: { provider: 'magpie', model: 'zcode/GLM-5.4' },
+      };
+      d.workspaces['ws-1'] = {
+        path: '/proj/alpha',
+        title: 'alpha',
+        selection: { provider: 'magpie', model: 'kimi/k3.1-pro' },
+      };
+      d.schedules['sched-special'] = {
+        title: 'Special Job',
+        selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'low' },
+      };
+    });
+
+    const ctx = createMockContext({
+      hostDefault: { provider: 'antigravity', model: 'gemini-4-neon' },
+      workspaces: [{ id: 'ws-1', path: '/proj/alpha', title: 'alpha' }],
+      schedules: [
+        {
+          record: { id: 'sched-special', title: 'Special Job', kind: 'rrule' },
+          status: 'active',
+          target: { kind: 'session', sessionId: 'sess-reused' },
+        },
+        {
+          record: { id: 'sched-general', title: 'General Job', kind: 'rrule' },
+          status: 'active',
+          pendingDelivery: { targetSessionId: 'sess-new-sched' },
+          target: { kind: 'new', create: { cwd: '/proj/alpha' } },
+        },
+      ],
+    });
+
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+
+    // 1. External selectModel attempting to overwrite agentDefaultModel is blocked
+    const beforeCount = ctx._saveLog.length;
+    await ctx._agentDefaultModel.saveSelection({ provider: 'magpie', model: 'kimi/k3.1-pro' });
+    assert.equal(ctx._saveLog.length, beforeCount);
+
+    // 2. Blank session in workspace ws-1 gets workspace default
+    const wsAgent = createMockAgent({ id: 'sess-ws-1', cwd: '/proj/alpha' });
+    await ctx.emitSerial('agent/created', { agent: wsAgent, source: 'create' });
+    assert.deepEqual(wsAgent.model.current(), { provider: 'magpie', model: 'kimi/k3.1-pro' });
+
+    // 3. Existing non-blank session is NOT overwritten on agent/created
+    const existingAgent = createMockAgent({
+      id: 'sess-old',
+      cwd: '/proj/alpha',
+      recorded: { provider: 'antigravity', model: 'gemini-4-neon' },
+      hasRequest: true,
+    });
+    await ctx.emitSerial('agent/created', { agent: existingAgent, source: 'resume' });
+    assert.equal(existingAgent._selectCalls.length, 0);
+
+    // 4. Subagent is NOT touched
+    const subAgent = createMockAgent({ id: 'sess-sub', cwd: '/proj/alpha', origin: 'subagent' });
+    await ctx.emitSerial('agent/created', { agent: subAgent, source: 'create' });
+    assert.equal(subAgent._selectCalls.length, 0);
+
+    // 5. Fresh schedule session gets scheduleDefault (beats workspace default)
+    const schedFreshAgent = createMockAgent({ id: 'sess-new-sched', cwd: '/proj/alpha' });
+    await ctx.emitSerial('agent/created', { agent: schedFreshAgent, source: 'create' });
+    assert.deepEqual(schedFreshAgent.model.current(), { provider: 'magpie', model: 'zcode/GLM-5.4' });
+
+    // 6. Reused session triggered by sched-special via schedule/resolve-agent gets task-specific override
+    const reusedAgent = createMockAgent({
+      id: 'sess-reused',
+      cwd: '/proj/alpha',
+      recorded: { provider: 'magpie', model: 'kimi/k3.1-pro' },
+      hasRequest: true,
+    });
+    await ctx.runWaterfall('schedule/resolve-agent', 'sess-reused', async () => reusedAgent);
+    assert.deepEqual(reusedAgent.model.current(), {
+      provider: 'antigravity',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'low',
+    });
+
+    // 7. Synchronous refinement via agent/inbox/inserted picks exact task from framing
+    const sharedAgent = createMockAgent({
+      id: 'sess-shared',
+      cwd: '/proj/alpha',
+      recorded: { provider: 'magpie', model: 'kimi/k3.1-pro' },
+      hasRequest: true,
+    });
+    ctx.emitSync('agent/inbox/inserted', {
+      agent: sharedAgent,
+      message: {
+        source: { kind: 'schedule' },
+        content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nschedule_id_json: "sched-special"' }],
+      },
+    });
+    assert.deepEqual(sharedAgent.model.current(), {
+      provider: 'antigravity',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'low',
+    });
+
+    // 8. Disposing restores original agentDefaultModel.saveSelection
+    ctx.dispose();
+    await ctx._agentDefaultModel.saveSelection({ provider: 'magpie', model: 'kimi/k3.1-pro' });
+    assert.equal(ctx._agentDefaultModel.currentSelection().model, 'kimi/k3.1-pro');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('controller falls back gracefully when top candidate model is unavailable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-fb-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    await store.update((d) => {
+      d.globalDefault = {
+        enabled: true,
+        selection: { provider: 'magpie', model: 'zcode/GLM-5.4' },
+      };
+      d.workspaces['ws-1'] = {
+        path: '/proj/alpha',
+        selection: { provider: 'deleted-provider', model: 'gone-model' },
+      };
+    });
+
+    const ctx = createMockContext({
+      workspaces: [{ id: 'ws-1', path: '/proj/alpha', title: 'alpha' }],
+      unavailableKeys: new Set(['deleted-provider/gone-model']),
+    });
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+
+    const agent = createMockAgent({ id: 'sess-fb', cwd: '/proj/alpha' });
+    await ctx.emitSerial('agent/created', { agent, source: 'create' });
+    assert.deepEqual(agent.model.current(), { provider: 'magpie', model: 'zcode/GLM-5.4' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP API handler supports full CRUD and resolution preview', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-api-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    const ctx = createMockContext({
+      workspaces: [{ id: 'ws-1', path: '/proj/alpha', title: 'alpha' }],
+      schedules: [{ record: { id: 'sched-1', title: 'Daily Sync', kind: 'rrule' }, status: 'active', target: { kind: 'new', create: { cwd: '/proj/alpha' } } }],
+    });
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+    const handler = createApiHandler(controller, store);
+
+    // GET /state
+    const r0 = await invokeHandler(handler, 'GET', '/state');
+    assert.equal(r0.status, 200);
+    assert.equal(r0.json.ok, true);
+    assert.equal(r0.json.workspaces.length, 1);
+    assert.equal(r0.json.schedules.length, 1);
+
+    // POST /global
+    const r1 = await invokeHandler(handler, 'POST', '/global', {
+      enabled: true,
+      selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' },
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.config.globalDefault.enabled, true);
+
+    // POST /workspace
+    const r2 = await invokeHandler(handler, 'POST', '/workspace', {
+      workspaceId: 'ws-1',
+      selection: { provider: 'magpie', model: 'kimi/k3.1-pro' },
+    });
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.config.workspaces['ws-1'].path, '/proj/alpha');
+
+    // POST /schedule-default
+    const r3 = await invokeHandler(handler, 'POST', '/schedule-default', {
+      selection: { provider: 'magpie', model: 'zcode/GLM-5.4' },
+    });
+    assert.equal(r3.status, 200);
+    assert.equal(r3.json.config.scheduleDefault.selection.model, 'zcode/GLM-5.4');
+
+    // POST /schedule
+    const r4 = await invokeHandler(handler, 'POST', '/schedule', {
+      taskId: 'sched-1',
+      selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'low' },
+    });
+    assert.equal(r4.status, 200);
+    assert.equal(r4.json.config.schedules['sched-1'].title, 'Daily Sync');
+
+    // POST /resolve
+    const r5 = await invokeHandler(handler, 'POST', '/resolve', {
+      isSchedule: true,
+      taskId: 'sched-1',
+      cwd: '/proj/alpha',
+    });
+    assert.equal(r5.status, 200);
+    assert.equal(r5.json.primary.source, 'schedule-task');
+
+    // Clear workspace override
+    const r6 = await invokeHandler(handler, 'POST', '/workspace', {
+      workspaceId: 'ws-1',
+      selection: null,
+    });
+    assert.equal(r6.status, 200);
+    assert.equal(r6.json.config.workspaces['ws-1'], undefined);
+
+    // Invalid payload -> 400
+    const r7 = await invokeHandler(handler, 'POST', '/workspace', { workspaceId: '' });
+    assert.equal(r7.status, 400);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
+  const clientCode = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+  let registered = null;
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(entry) {
+          registered = entry;
+        },
+      },
+    },
+    document: {
+      baseURI: 'http://127.0.0.1:3080/',
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '', remove() {} }),
+      head: { appendChild() {} },
+    },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    URL,
+  };
+  vm.runInNewContext(clientCode, sandbox);
+  assert.ok(registered, 'client.js should register via window.__ModuleLoader__.load');
+  assert.equal(registered.id, 'dsh-default-models');
+
+  const plugin = registered.factory((id) => {
+    if (id === 'react') return { createElement: () => null, Fragment: Symbol('Fragment') };
+    if (id === 'react-dom') return { createPortal: (x) => x };
+    throw new Error(`Unexpected require: ${id}`);
+  });
+  assert.equal(plugin.name, 'dsh-default-models');
+  assert.equal(typeof plugin.apply, 'function');
+
+  const registeredSlots = [];
+  const registeredMenus = [];
+  const mockClientCtx = {
+    effect(fn) {
+      if (typeof fn === 'function') fn();
+    },
+    inject(deps, cb) {
+      const scope = {
+        effect(fn) {
+          if (typeof fn === 'function') fn();
+        },
+        inject: (d2, cb2) => mockClientCtx.inject(d2, cb2),
+        slots: {
+          inject(slotName, fn) {
+            fn();
+          },
+          register(meta) {
+            registeredSlots.push(meta);
+            return () => {};
+          },
+        },
+        contextMenus: {
+          register(menu) {
+            registeredMenus.push(menu);
+            return () => {};
+          },
+        },
+      };
+      cb(scope);
+    },
+  };
+
+  plugin.apply(mockClientCtx);
+  assert.ok(registeredSlots.some((s) => s.name === 'settings.models.footer'));
+  assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
+  assert.ok(registeredSlots.some((s) => s.name === 'contextMenu.icon' && s.key === 'default-models.icon'));
+  const wsMenu = registeredMenus.find((m) => m.target === 'workspace' && m.id === 'default-models.workspace');
+  assert.ok(wsMenu, 'workspace context menu should be registered');
+  const items = wsMenu.resolve({ workspaceId: 'ws-1', displayTitle: 'alpha' });
+  assert.equal(items.length, 1);
+  assert.match(items[0].label, /默认模型/);
+  assert.ok(Array.isArray(items[0].children) && items[0].children.length >= 2);
+});

@@ -1,0 +1,6 @@
+# dsh-default-models bundle patch
+# Mounted automatically when installed into a DSH profile via `dsh plugin add`.
+- insert:
+    - id: default-models
+      name: dsh-default-models
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-default-models' && e.options.id !== 'default-models' && !e.disabled)"
