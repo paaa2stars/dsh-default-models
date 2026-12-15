@@ -152,6 +152,15 @@ const CSS_TEXT = `
   padding: 0 8px;
 }
 
+@keyframes dsh-dm-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.dsh-dm-spin {
+  animation: dsh-dm-spin 850ms linear infinite;
+}
+
 .dsh-dm-toggle {
   display: inline-flex;
   align-items: center;
