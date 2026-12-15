@@ -9,7 +9,13 @@
  *   4. Keep live untouched blank sessions synced when workspace/global defaults change.
  */
 
-import { normalizePathKey, normalizeSelection, sameSelection } from '../shared/schema.js';
+import {
+  makeModelKey,
+  normalizePathKey,
+  normalizeSelection,
+  sameSelection,
+  UNSET_REASONING_EFFORT,
+} from '../shared/schema.js';
 import { resolveCandidates } from '../shared/resolver.js';
 import {
   extractScheduleIdsFromMessage,
@@ -27,6 +33,10 @@ export class DefaultModelsController {
     this.store = store;
     /** @type {((next: any) => Promise<void>) | null} */
     this.originalSaveSelection = null;
+    /** @type {((registration: any, model: string, resolved: any) => any) | null} */
+    this.originalNormalizeModelInfo = null;
+    /** @type {Map<string, string | null>} */
+    this.adapterDefaultEfforts = new Map();
     /** @type {Map<string, any>} */
     this.liveAgents = new Map();
     /** @type {Set<string>} */
@@ -75,6 +85,38 @@ export class DefaultModelsController {
           this.logWarn(`failed to sync pinned global default on startup: ${String(err)}`);
         });
       }
+    });
+
+    // 1b. Override per-model `reasoning.defaultEffort` cleanly at `llm.normalizeModelInfo`.
+    // Every DSH consumer (chat model picker catalog, resolveCallConfig, prepareCall, subagents, ACP)
+    // flows through `normalizeModelInfo`, so one hook covers the entire runtime uniformly.
+    ctx.inject(['llm'], (scope) => {
+      const llm = scope.llm;
+      if (!llm || typeof llm.normalizeModelInfo !== 'function') return;
+      const originalNormalize = llm.normalizeModelInfo;
+      const boundOriginal = originalNormalize.bind(llm);
+      this.originalNormalizeModelInfo = boundOriginal;
+
+      llm.normalizeModelInfo = (registration, model, resolved) => {
+        const info = boundOriginal(registration, model, resolved);
+        if (info?.reasoning && Array.isArray(info.reasoning.efforts)) {
+          const key = makeModelKey(info.provider, info.id);
+          if (key) {
+            this.adapterDefaultEfforts.set(key, info.reasoning.defaultEffort ?? null);
+          }
+          return this.applyReasoningDefaultOverride(info);
+        }
+        return info;
+      };
+
+      scope.effect(() => () => {
+        if (llm.normalizeModelInfo !== originalNormalize) {
+          llm.normalizeModelInfo = originalNormalize;
+        }
+        if (this.originalNormalizeModelInfo === boundOriginal) {
+          this.originalNormalizeModelInfo = null;
+        }
+      });
     });
 
     // 2. Track live agents and apply workspace/global/schedule defaults on agent/created.
@@ -467,6 +509,62 @@ export class DefaultModelsController {
   }
 
   /**
+   * Apply any user-configured per-model `reasoning.defaultEffort` override safely.
+   * Unsupported effort IDs are ignored so DSH never throws `INVALID_MODEL_REASONING`.
+   * @param {any} info
+   */
+  applyReasoningDefaultOverride(info) {
+    if (!info?.reasoning || !Array.isArray(info.reasoning.efforts)) return info;
+    const key = makeModelKey(info.provider, info.id);
+    if (!key) return info;
+    const cfg = this.store.getSnapshot();
+    const override = cfg.modelReasoningDefaults?.[key];
+    if (!override) return info;
+
+    if (override === UNSET_REASONING_EFFORT) {
+      const { defaultEffort: _ignored, ...restReasoning } = info.reasoning;
+      return {
+        ...info,
+        reasoning: restReasoning,
+      };
+    }
+
+    const supported = info.reasoning.efforts.some((e) => e?.id === override);
+    if (!supported) {
+      this.logWarn(
+        `ignoring unsupported per-model default reasoning effort "${override}" for ${key}`,
+      );
+      return info;
+    }
+
+    return {
+      ...info,
+      reasoning: {
+        ...info.reasoning,
+        defaultEffort: override,
+      },
+    };
+  }
+
+  /**
+   * Notify DSH clients (such as `ui-model-selection`) to refresh their cached model catalog.
+   */
+  notifyCatalogUpdated() {
+    try {
+      this.ctx.emit?.('llm/models-updated');
+    } catch {
+      // Optional event bus notification.
+    }
+  }
+
+  /**
+   * Return map of `{ "provider/model": originalAdapterDefaultEffort | null }`.
+   */
+  getAdapterDefaultEfforts() {
+    return Object.fromEntries(this.adapterDefaultEfforts.entries());
+  }
+
+  /**
    * Build the full state payload for the UI.
    */
   async buildStatePayload() {
@@ -480,6 +578,7 @@ export class DefaultModelsController {
       workspaces: this.listWorkspaces(),
       schedules,
       catalog,
+      adapterDefaultEfforts: this.getAdapterDefaultEfforts(),
     };
   }
 

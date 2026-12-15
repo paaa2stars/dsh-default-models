@@ -4,6 +4,20 @@
  */
 
 export const CONFIG_VERSION = 1;
+export const UNSET_REASONING_EFFORT = '__unset__';
+
+/**
+ * Build a stable composite key for a provider/model pair.
+ * @param {unknown} provider
+ * @param {unknown} model
+ * @returns {string}
+ */
+export function makeModelKey(provider, model) {
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  const m = typeof model === 'string' ? model.trim() : '';
+  if (!p || !m) return '';
+  return `${p}/${m}`;
+}
 
 /**
  * Normalize a ModelSelection-like object.
@@ -70,6 +84,7 @@ export function createEmptyConfig() {
     },
     workspaces: {},
     schedules: {},
+    modelReasoningDefaults: {},
   };
 }
 
@@ -122,6 +137,16 @@ export function normalizeConfig(raw) {
         ...(title ? { title } : {}),
         selection,
       };
+    }
+  }
+
+  if (raw.modelReasoningDefaults && typeof raw.modelReasoningDefaults === 'object') {
+    for (const [key, effort] of Object.entries(raw.modelReasoningDefaults)) {
+      if (typeof key !== 'string' || !key.includes('/')) continue;
+      const trimmedKey = key.trim();
+      const trimmedEffort = typeof effort === 'string' ? effort.trim() : '';
+      if (!trimmedKey || !trimmedEffort) continue;
+      base.modelReasoningDefaults[trimmedKey] = trimmedEffort;
     }
   }
 

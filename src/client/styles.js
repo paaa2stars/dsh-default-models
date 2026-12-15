@@ -266,6 +266,25 @@ const CSS_TEXT = `
   color: var(--dsw-alias-label-tertiary, #888);
 }
 
+.dsh-dm-btn-soft {
+  border: none;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.1));
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.dsh-dm-btn-soft:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-solid, rgba(128, 128, 128, 0.18));
+}
+
+.dsh-dm-provider-subhead {
+  padding: 12px 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #888);
+  border-top: 0.5px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
+}
+
 .dsh-dm-empty-row {
   padding: 16px 0;
   font-size: 13px;

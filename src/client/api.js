@@ -5,6 +5,14 @@
  */
 
 const API_BASE = 'dsh-default-models/api';
+export const UNSET_REASONING_EFFORT = '__unset__';
+
+export function makeClientModelKey(provider, model) {
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  const m = typeof model === 'string' ? model.trim() : '';
+  if (!p || !m) return '';
+  return `${p}/${m}`;
+}
 
 function buildApiUrl(subpath) {
   const clean = subpath.startsWith('/') ? subpath.slice(1) : subpath;
@@ -78,11 +86,13 @@ export function createClientStore(ctx) {
       scheduleDefault: { selection: null },
       workspaces: {},
       schedules: {},
+      modelReasoningDefaults: {},
     },
     hostDefault: null,
     workspaces: [],
     schedules: [],
     catalog: { groups: [], failures: [], defaultSelection: null },
+    adapterDefaultEfforts: {},
     modalRequest: null, // { kind: 'workspace', workspaceId, title, path } | null
   };
 
@@ -119,6 +129,10 @@ export function createClientStore(ctx) {
           workspaces: Array.isArray(res.workspaces) ? res.workspaces : [],
           schedules: Array.isArray(res.schedules) ? res.schedules : [],
           catalog: res.catalog ?? { groups: [], failures: [], defaultSelection: null },
+          adapterDefaultEfforts:
+            res.adapterDefaultEfforts && typeof res.adapterDefaultEfforts === 'object'
+              ? res.adapterDefaultEfforts
+              : state.adapterDefaultEfforts,
         });
         return state;
       })
@@ -146,6 +160,10 @@ export function createClientStore(ctx) {
         saving: false,
         config: res.config ?? state.config,
         ...(res.hostDefault !== undefined ? { hostDefault: res.hostDefault } : {}),
+        ...(res.catalog !== undefined ? { catalog: res.catalog } : {}),
+        ...(res.adapterDefaultEfforts !== undefined
+          ? { adapterDefaultEfforts: res.adapterDefaultEfforts }
+          : {}),
       });
       // Refresh catalog/lists lightly in background to stay synced.
       load(true).catch(() => {});
@@ -206,6 +224,20 @@ export function createClientStore(ctx) {
         selection,
         ...(meta.title ? { title: meta.title } : {}),
       });
+    },
+    async setModelReasoningDefault(provider, model, effort) {
+      const res = await mutate('model-reasoning', {
+        provider,
+        model,
+        effort: effort || null,
+      });
+      // Immediately refresh DSH's chat model picker catalog so switching models picks up the new default.
+      try {
+        ctx?.get?.('modelDirectories')?.catalog?.refresh?.();
+      } catch {
+        // Optional live catalog refresh.
+      }
+      return res;
     },
     openModal(modalRequest) {
       setState({ modalRequest });

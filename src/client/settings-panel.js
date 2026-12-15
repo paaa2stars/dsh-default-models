@@ -4,7 +4,7 @@
  * rounded cards, generous 16px row padding with 0.5px hairline dividers, and soft pill controls.
  */
 
-import { formatSelection } from './api.js';
+import { formatSelection, makeClientModelKey, UNSET_REASONING_EFFORT } from './api.js';
 
 export function createSettingsPanelComponent(React, store, ModelPicker) {
   const h = React.createElement;
@@ -21,6 +21,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
 
   return function DefaultModelsSettingsPage() {
     const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const [showReasoningModels, setShowReasoningModels] = React.useState(false);
 
     React.useEffect(() => {
       store.load(false).catch(() => {});
@@ -29,7 +30,32 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     const groups = snap.catalog?.groups || [];
     const globalCfg = snap.config.globalDefault || { enabled: false, selection: null };
     const scheduleDefCfg = snap.config.scheduleDefault || { selection: null };
+    const reasoningDefaults = snap.config.modelReasoningDefaults || {};
+    const adapterDefaults = snap.adapterDefaultEfforts || {};
     const effectiveGlobalSel = globalCfg.selection || snap.hostDefault || null;
+
+    // Collect all reasoning-capable models grouped by provider.
+    const reasoningGroups = [];
+    let totalReasoningModels = 0;
+    const customizedReasoningEntries = [];
+    for (const group of groups) {
+      const models = (group.models || []).filter(
+        (m) => Array.isArray(m?.reasoning?.efforts) && m.reasoning.efforts.length > 0,
+      );
+      if (models.length === 0) continue;
+      totalReasoningModels += models.length;
+      reasoningGroups.push({ id: group.id, name: group.name || group.id, models });
+      for (const m of models) {
+        const key = makeClientModelKey(group.id, m.id);
+        if (reasoningDefaults[key]) {
+          customizedReasoningEntries.push({
+            providerId: group.id,
+            providerName: group.name || group.id,
+            model: m,
+          });
+        }
+      }
+    }
 
     function handleToggleGlobalLock(e) {
       const checked = e.target.checked;
@@ -278,13 +304,164 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         ),
       ),
 
+      // Group 4: Per-Model Default Reasoning Effort
+      h(
+        'section',
+        { className: 'dsh-dm-group' },
+        h(
+          'div',
+          { className: 'dsh-dm-group-head' },
+          h('h3', { className: 'dsh-dm-group-title' }, '模型默认思考强度'),
+          h('span', { className: 'dsh-dm-group-sub' }, '切换模型或未单独指定强度时自动生效'),
+        ),
+        h(
+          'div',
+          { className: 'dsh-dm-card' },
+          totalReasoningModels === 0
+            ? h('div', { className: 'dsh-dm-empty-row' }, '当前暂无支持思考强度调节的模型')
+            : [
+                h(
+                  'div',
+                  { key: 'reasoning-summary', className: 'dsh-dm-row' },
+                  h(
+                    'div',
+                    { className: 'dsh-dm-label-col' },
+                    h('div', { className: 'dsh-dm-label' }, '按模型自定义默认思考强度'),
+                    h(
+                      'div',
+                      { className: 'dsh-dm-hint' },
+                      `共 ${totalReasoningModels} 个支持思考强度的模型，已自定义 ${customizedReasoningEntries.length} 个`,
+                    ),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-dm-btn dsh-dm-btn-soft',
+                      onClick: () => setShowReasoningModels((v) => !v),
+                    },
+                    showReasoningModels ? '收起列表' : '展开配置',
+                  ),
+                ),
+                ...(showReasoningModels
+                  ? reasoningGroups.map((group) =>
+                      h(
+                        React.Fragment,
+                        { key: `rg:${group.id}` },
+                        h('div', { className: 'dsh-dm-provider-subhead' }, group.name),
+                        ...group.models.map((m) =>
+                          renderReasoningModelRow({
+                            h,
+                            providerId: group.id,
+                            providerName: null,
+                            model: m,
+                            reasoningDefaults,
+                            adapterDefaults,
+                            saving: snap.saving,
+                            store,
+                          }),
+                        ),
+                      ),
+                    )
+                  : customizedReasoningEntries.map(({ providerId, providerName, model }) =>
+                      renderReasoningModelRow({
+                        h,
+                        providerId,
+                        providerName,
+                        model,
+                        reasoningDefaults,
+                        adapterDefaults,
+                        saving: snap.saving,
+                        store,
+                      }),
+                    )),
+              ],
+        ),
+      ),
+
       h(
         'p',
         { className: 'dsh-dm-priority' },
-        '生效优先级：单条定时任务专属模型 ＞ 定时任务默认模型 ＞ 工作区默认模型 ＞ 固定全局默认模型',
+        '生效优先级：单条定时任务专属模型 ＞ 定时任务默认模型 ＞ 工作区默认模型 ＞ 固定全局默认模型；思考强度：显式指定档位 ＞ 单模型默认思考强度 ＞ 服务商默认',
       ),
     );
   };
+}
+
+function renderReasoningModelRow({
+  h,
+  providerId,
+  providerName,
+  model,
+  reasoningDefaults,
+  adapterDefaults,
+  saving,
+  store,
+}) {
+  const key = makeClientModelKey(providerId, model.id);
+  const override = reasoningDefaults[key] || '';
+  const efforts = model.reasoning?.efforts || [];
+
+  // Determine the adapter's original defaultEffort (fallback to model.reasoning.defaultEffort when not overridden).
+  const rawAdapterDefault =
+    key in adapterDefaults ? adapterDefaults[key] : override ? null : (model.reasoning?.defaultEffort ?? null);
+  const adapterEffortObj = rawAdapterDefault
+    ? efforts.find((e) => e.id === rawAdapterDefault)
+    : null;
+  const adapterDefaultLabel = rawAdapterDefault
+    ? adapterEffortObj?.name || rawAdapterDefault
+    : '不指定';
+
+  return h(
+    'div',
+    { key: `mr:${key}`, className: 'dsh-dm-row' },
+    h(
+      'div',
+      { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+      h(
+        'div',
+        { className: 'dsh-dm-label' },
+        h('span', null, model.name || model.id),
+        providerName ? h('span', { className: 'dsh-dm-badge' }, providerName) : null,
+        override ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已定制') : null,
+      ),
+      h('div', { className: 'dsh-dm-item-path', title: model.id }, model.id),
+    ),
+    h(
+      'div',
+      { className: 'dsh-dm-controls' },
+      h(
+        'select',
+        {
+          className: 'dsh-dm-select',
+          style: { minWidth: '150px', maxWidth: '220px' },
+          value: override,
+          disabled: saving,
+          'aria-label': `${model.name || model.id} 默认思考强度`,
+          onChange: (e) => {
+            store.setModelReasoningDefault(providerId, model.id, e.target.value || null).catch(() => {});
+          },
+        },
+        h('option', { value: '' }, `跟随服务商默认（${adapterDefaultLabel}）`),
+        efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
+        rawAdapterDefault
+          ? h('option', { value: UNSET_REASONING_EFFORT }, '不指定（由上游决定）')
+          : null,
+      ),
+      override
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-dm-btn dsh-dm-btn-ghost',
+              disabled: saving,
+              onClick: () => store.setModelReasoningDefault(providerId, model.id, null).catch(() => {}),
+            },
+            '重置',
+          )
+        : null,
+    ),
+  );
 }
 
 function firstCatalogSelection(groups) {

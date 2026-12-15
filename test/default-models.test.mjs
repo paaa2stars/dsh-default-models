@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
 import vm from 'node:vm';
 
-import { normalizeConfig, normalizeSelection, sameSelection } from '../src/shared/schema.js';
+import {
+  makeModelKey,
+  normalizeConfig,
+  normalizeSelection,
+  sameSelection,
+  UNSET_REASONING_EFFORT,
+} from '../src/shared/schema.js';
 import { matchWorkspaceOverride, resolveCandidates, resolvePrimary } from '../src/shared/resolver.js';
 import { DefaultModelsStore } from '../src/host/store.js';
 import { extractScheduleIdsFromMessage, findTasksForSession } from '../src/host/schedule-match.js';
@@ -58,6 +64,12 @@ function createMockContext({
           }
           return { ok: true };
         },
+        normalizeModelInfo: (registration, model, resolved) => ({
+          provider: registration.provider.id,
+          id: model,
+          name: resolved.name || model,
+          ...(resolved.reasoning ? { reasoning: resolved.reasoning } : {}),
+        }),
       },
     ],
     [
@@ -552,9 +564,107 @@ test('HTTP API handler supports full CRUD and resolution preview', async () => {
     assert.equal(r6.status, 200);
     assert.equal(r6.json.config.workspaces['ws-1'], undefined);
 
+    // POST /model-reasoning — set and clear per-model default reasoning effort
+    const rMr1 = await invokeHandler(handler, 'POST', '/model-reasoning', {
+      provider: 'magpie',
+      model: 'zcode/GLM-5.4',
+      effort: 'high',
+    });
+    assert.equal(rMr1.status, 200);
+    assert.equal(rMr1.json.config.modelReasoningDefaults['magpie/zcode/GLM-5.4'], 'high');
+
+    const rMr2 = await invokeHandler(handler, 'POST', '/model-reasoning', {
+      provider: 'magpie',
+      model: 'zcode/GLM-5.4',
+      effort: null,
+    });
+    assert.equal(rMr2.status, 200);
+    assert.equal(rMr2.json.config.modelReasoningDefaults['magpie/zcode/GLM-5.4'], undefined);
+
     // Invalid payload -> 400
     const r7 = await invokeHandler(handler, 'POST', '/workspace', { workspaceId: '' });
     assert.equal(r7.status, 400);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('controller overrides per-model reasoning.defaultEffort via llm.normalizeModelInfo safely', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-reason-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    await store.update((d) => {
+      d.modelReasoningDefaults = {
+        [makeModelKey('magpie', 'zcode/GLM-5.4')]: 'high',
+        [makeModelKey('antigravity', 'gemini-4-neon')]: UNSET_REASONING_EFFORT,
+        [makeModelKey('magpie', 'kimi/k3.1-pro')]: 'nonexistent-level',
+      };
+    });
+
+    const ctx = createMockContext();
+    const llm = ctx.get('llm');
+    const origNormalize = llm.normalizeModelInfo;
+
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+    assert.notEqual(llm.normalizeModelInfo, origNormalize);
+
+    // 1. Model with no adapter default gets overridden to 'high'
+    const zcodeInfo = llm.normalizeModelInfo(
+      { provider: { id: 'magpie' } },
+      'zcode/GLM-5.4',
+      {
+        name: 'GLM-5.4',
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+        },
+      },
+    );
+    assert.equal(zcodeInfo.reasoning.defaultEffort, 'high');
+    assert.equal(controller.getAdapterDefaultEfforts()['magpie/zcode/GLM-5.4'], null);
+
+    // 2. Model with adapter default 'high' can be explicitly cleared via UNSET_REASONING_EFFORT
+    const geminiInfo = llm.normalizeModelInfo(
+      { provider: { id: 'antigravity' } },
+      'gemini-4-neon',
+      {
+        name: 'Gemini 4 Neon',
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+          ],
+          defaultEffort: 'high',
+        },
+      },
+    );
+    assert.equal(geminiInfo.reasoning.defaultEffort, undefined);
+    assert.equal(controller.getAdapterDefaultEfforts()['antigravity/gemini-4-neon'], 'high');
+
+    // 3. Unsupported effort override is ignored gracefully (keeps adapter default)
+    const kimiInfo = llm.normalizeModelInfo(
+      { provider: { id: 'magpie' } },
+      'kimi/k3.1-pro',
+      {
+        name: 'Kimi K3.1 Pro',
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'max', name: 'Max' },
+          ],
+          defaultEffort: 'low',
+        },
+      },
+    );
+    assert.equal(kimiInfo.reasoning.defaultEffort, 'low');
+
+    // 4. Disposing restores original llm.normalizeModelInfo
+    ctx.dispose();
+    assert.equal(llm.normalizeModelInfo, origNormalize);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

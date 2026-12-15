@@ -1,6 +1,6 @@
 {
   "name": "dsh-default-models",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Fine-grained default model routing for DeepSeek Harness: locked global default, per-workspace defaults, and per-schedule defaults with native UI integration.",
   "type": "module",
   "license": "MIT",

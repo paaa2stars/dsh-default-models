@@ -5,7 +5,7 @@
  * so unauthenticated browser pages cannot read or mutate default model rules.
  */
 
-import { normalizePathKey, normalizeSelection } from '../shared/schema.js';
+import { makeModelKey, normalizePathKey, normalizeSelection } from '../shared/schema.js';
 import { resolveCandidates } from '../shared/resolver.js';
 
 export const API_PREFIX = '/dsh-default-models/api';
@@ -181,6 +181,45 @@ export function createApiHandler(controller, store) {
           }
         });
         return sendJson(res, 200, { ok: true, config: nextConfig });
+      }
+
+      // POST /model-reasoning — set or clear per-model default reasoning effort
+      // { provider: string, model: string, effort: string | null }
+      if (method === 'POST' && subpath === '/model-reasoning') {
+        const body = await readJsonBody(req);
+        const key = makeModelKey(body.provider, body.model);
+        if (!key) {
+          return sendJson(res, 400, { ok: false, error: 'provider and model are required' });
+        }
+        const effort =
+          body.effort === null || body.effort === undefined
+            ? ''
+            : typeof body.effort === 'string'
+              ? body.effort.trim()
+              : null;
+        if (effort === null) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid reasoning effort' });
+        }
+
+        const nextConfig = await store.update((draft) => {
+          if (!draft.modelReasoningDefaults || typeof draft.modelReasoningDefaults !== 'object') {
+            draft.modelReasoningDefaults = {};
+          }
+          if (!effort) {
+            delete draft.modelReasoningDefaults[key];
+          } else {
+            draft.modelReasoningDefaults[key] = effort;
+          }
+        });
+
+        controller.notifyCatalogUpdated();
+        const catalog = await controller.getModelCatalog();
+        return sendJson(res, 200, {
+          ok: true,
+          config: nextConfig,
+          catalog,
+          adapterDefaultEfforts: controller.getAdapterDefaultEfforts(),
+        });
       }
 
       // POST /resolve — preview effective model resolution for a given context
