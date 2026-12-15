@@ -253,11 +253,6 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               'div',
               { className: 'dsh-dm-sched-editor-head' },
               h('span', null, '运行模型'),
-              h(
-                'span',
-                { className: `dsh-dm-badge ${taskSelection ? 'dsh-dm-badge-active' : ''}` },
-                taskSelection ? '已自定义' : '跟随默认',
-              ),
             ),
             h(ModelPicker, {
               value: taskSelection,

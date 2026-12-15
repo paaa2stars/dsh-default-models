@@ -206,10 +206,6 @@ const CSS_TEXT = `
   color: var(--dsw-alias-label-secondary, #888);
 }
 
-.dsh-dm-badge-active {
-  color: var(--dsw-alias-state-business-primary, #2563eb);
-}
-
 .dsh-dm-error {
   padding: 10px 14px;
   border-radius: var(--dsw-radius-md, 10px);

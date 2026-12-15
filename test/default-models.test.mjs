@@ -808,6 +808,8 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   assert.ok(!clientCode.includes('服务商'), 'client copy should not mix 服务商');
   assert.ok(!clientCode.includes('推理强度'), 'client copy should use 思考强度 consistently');
   assert.ok(!clientCode.includes('已单独指定'), 'client copy should use 已自定义 consistently');
+  // The row's picker already shows the chosen model, so a 「已自定义」 badge is pure repetition.
+  assert.ok(!clientCode.includes("'已自定义')"), 'client should not render a redundant 已自定义 badge');
 });
 
 test('describeInheritLabels reflects fallback chain consistently', () => {
