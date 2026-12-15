@@ -85,6 +85,14 @@ const CSS_TEXT = `
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.dsh-dm-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dsh-dm-hint {
@@ -134,7 +142,7 @@ const CSS_TEXT = `
 
 .dsh-dm-select-effort {
   min-width: 96px;
-  max-width: 135px;
+  max-width: 160px;
 }
 
 .dsh-dm-select:focus-visible {
@@ -189,6 +197,7 @@ const CSS_TEXT = `
 .dsh-dm-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
@@ -219,7 +228,7 @@ const CSS_TEXT = `
   background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #f59e0b) 12%, transparent);
 }
 
-.dsh-dm-summary-row {
+.dsh-dm-summary-row-expandable {
   cursor: pointer;
   user-select: none;
 }
@@ -236,6 +245,9 @@ const CSS_TEXT = `
 }
 
 .dsh-dm-priority {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin: -12px 0 0;
   font-size: 12px;
   line-height: 18px;

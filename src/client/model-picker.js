@@ -38,6 +38,8 @@ export function createModelPickerComponent(React) {
 
     // Check if the currently saved selection is missing from catalog (e.g. removed provider/model).
     const isOrphan = Boolean(value && selectedKey && !modelInfo);
+    const savedEffort = value?.reasoningEffort || '';
+    const isOrphanEffort = Boolean(savedEffort && !efforts.some((e) => e.id === savedEffort));
 
     function handleModelChange(e) {
       const nextRaw = e.target.value;
@@ -72,6 +74,7 @@ export function createModelPickerComponent(React) {
           style: compact ? { minWidth: '150px', maxWidth: '220px', height: '28px' } : undefined,
           value: selectedKey,
           disabled,
+          'aria-label': '模型',
           onChange: handleModelChange,
         },
         inheritLabel !== undefined ? h('option', { value: '' }, inheritLabel) : null,
@@ -105,6 +108,9 @@ export function createModelPickerComponent(React) {
               onChange: handleEffortChange,
             },
             h('option', { value: '' }, '默认思考强度'),
+            isOrphanEffort
+              ? h('option', { value: savedEffort }, `${savedEffort}（已不可用）`)
+              : null,
             efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
           )
         : null,
@@ -124,11 +130,15 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
 
     const existing = req?.kind === 'workspace' ? snap.config.workspaces?.[req.workspaceId]?.selection ?? null : null;
     const [draft, setDraft] = React.useState(existing);
+    const [saving, setSaving] = React.useState(false);
+    const [saveError, setSaveError] = React.useState(null);
 
     React.useEffect(() => {
       if (req?.kind === 'workspace') {
         store.load(true).catch(() => {});
         setDraft(snap.config.workspaces?.[req.workspaceId]?.selection ?? null);
+        setSaving(false);
+        setSaveError(null);
       }
     }, [req?.workspaceId, req?.kind]);
 
@@ -147,14 +157,18 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
     const fallbackLabel = describeInheritLabels(snap).workspace;
 
     async function handleSave() {
+      setSaving(true);
+      setSaveError(null);
       try {
         await store.setWorkspaceDefault(req.workspaceId, draft, {
           path: req.path,
           title: req.title,
         });
         store.closeModal();
-      } catch {
-        // Keep the dialog open; the store surfaces the error inline.
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
       }
     }
 
@@ -163,7 +177,7 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
       {
         className: 'dsh-dm-modal-backdrop',
         onClick: (e) => {
-          if (e.target === e.currentTarget) store.closeModal();
+          if (e.target === e.currentTarget && !saving) store.closeModal();
         },
       },
       h(
@@ -175,15 +189,17 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
           value: draft,
           groups,
           inheritLabel: fallbackLabel,
-          disabled: snap.saving,
+          disabled: saving,
           onChange: setDraft,
         }),
         h(
           'p',
           { className: 'dsh-dm-hint', style: { marginTop: '10px' } },
-          '作用于该工作区的新会话和尚未开始对话的空白会话，已有对话的会话不受影响。',
+          '作用于该工作区的新建和空白会话，已有对话的会话不受影响。',
         ),
-        snap.error ? h('div', { className: 'dsh-dm-error' }, snap.error) : null,
+        saveError
+          ? h('div', { className: 'dsh-dm-error', role: 'alert', style: { marginTop: '10px' } }, `保存失败：${saveError}`)
+          : null,
         h(
           'div',
           { className: 'dsh-dm-modal-footer' },
@@ -192,7 +208,7 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
             {
               type: 'button',
               className: 'dsh-dm-btn',
-              disabled: snap.saving,
+              disabled: saving,
               onClick: () => store.closeModal(),
             },
             '取消',
@@ -202,10 +218,10 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
             {
               type: 'button',
               className: 'dsh-dm-btn dsh-dm-btn-primary',
-              disabled: snap.saving,
+              disabled: saving,
               onClick: handleSave,
             },
-            snap.saving ? '保存中…' : '保存',
+            saving ? '保存中…' : '保存',
           ),
         ),
       ),

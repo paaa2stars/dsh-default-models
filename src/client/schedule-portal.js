@@ -256,7 +256,7 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               h(
                 'span',
                 { className: `dsh-dm-badge ${taskSelection ? 'dsh-dm-badge-active' : ''}` },
-                taskSelection ? '已单独指定' : '跟随默认',
+                taskSelection ? '已自定义' : '跟随默认',
               ),
             ),
             h(ModelPicker, {

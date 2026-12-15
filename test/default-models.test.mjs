@@ -18,6 +18,7 @@ import { DefaultModelsStore } from '../src/host/store.js';
 import { extractScheduleIdsFromMessage, findTasksForSession } from '../src/host/schedule-match.js';
 import { DefaultModelsController } from '../src/host/controller.js';
 import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
+import { describeInheritLabels } from '../src/client/api.js';
 
 // --- Helpers for mocking Cordis host context & HTTP req/res ---
 
@@ -802,4 +803,67 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   assert.equal(items.length, 1);
   assert.match(items[0].label, /默认模型/);
   assert.ok(Array.isArray(items[0].children) && items[0].children.length >= 2);
+  // Terminology consistency checks across built client bundle
+  assert.ok(clientCode.includes('供应商默认'), 'client copy should translate provider as 供应商');
+  assert.ok(!clientCode.includes('服务商'), 'client copy should not mix 服务商');
+  assert.ok(!clientCode.includes('推理强度'), 'client copy should use 思考强度 consistently');
+  assert.ok(!clientCode.includes('已单独指定'), 'client copy should use 已自定义 consistently');
+});
+
+test('describeInheritLabels reflects fallback chain consistently', () => {
+  const catalog = {
+    groups: [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        models: [
+          {
+            id: 'v4',
+            name: 'V4',
+            reasoning: {
+              efforts: [
+                { id: 'low', name: '低' },
+                { id: 'high', name: '高' },
+              ],
+              defaultEffort: 'high',
+            },
+          },
+          { id: 'chat', name: 'Chat' },
+        ],
+      },
+    ],
+  };
+
+  // Unpinned global + no schedule default
+  const unpinned = describeInheritLabels({
+    catalog,
+    hostDefault: { provider: 'deepseek', model: 'chat' },
+    config: {
+      globalDefault: { enabled: false, selection: null },
+      scheduleDefault: { selection: null },
+    },
+  });
+  assert.equal(unpinned.globalUnpinned, '跟随最近使用：Chat (DeepSeek)');
+  assert.equal(unpinned.workspace, '跟随全局默认：Chat (DeepSeek)');
+  assert.equal(unpinned.scheduleDefault, '跟随工作区 / 全局默认');
+  assert.equal(unpinned.scheduleTask, '跟随工作区 / 全局默认');
+
+  // Pinned global (with explicit effort) + schedule default (no effort)
+  const pinned = describeInheritLabels({
+    catalog,
+    hostDefault: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+    config: {
+      globalDefault: {
+        enabled: true,
+        selection: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+      },
+      scheduleDefault: {
+        selection: { provider: 'deepseek', model: 'chat' },
+      },
+    },
+  });
+  assert.equal(pinned.globalUnpinned, '跟随最近使用');
+  assert.equal(pinned.workspace, '跟随全局默认：V4 (DeepSeek) · 高');
+  assert.equal(pinned.scheduleDefault, '跟随工作区 / 全局默认');
+  assert.equal(pinned.scheduleTask, '跟随定时任务默认：Chat (DeepSeek)');
 });

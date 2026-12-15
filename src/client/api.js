@@ -119,6 +119,7 @@ export function createClientStore(ctx) {
     saving: false,
     savingKey: null,
     error: null,
+    errorSource: null,
     clientVersion,
     hostVersion: null,
     hostOutdated: false,
@@ -160,7 +161,7 @@ export function createClientStore(ctx) {
   async function load(silent = false) {
     if (inflight) return inflight;
     if (!silent && state.status === 'idle') {
-      setState({ status: 'loading', error: null });
+      setState({ status: 'loading', error: null, errorSource: null });
     }
     const startEpoch = mutationEpoch;
     inflight = apiRequest('state', { method: 'GET' })
@@ -171,6 +172,7 @@ export function createClientStore(ctx) {
         setState({
           status: 'ready',
           error: null,
+          errorSource: null,
           hostVersion,
           hostOutdated,
           ...(keepMutatedConfig ? {} : { config: res.config ?? state.config }),
@@ -189,6 +191,7 @@ export function createClientStore(ctx) {
         setState({
           status: state.status === 'ready' ? 'ready' : 'error',
           error: err instanceof Error ? err.message : String(err),
+          errorSource: 'load',
         });
         throw err;
       })
@@ -206,6 +209,7 @@ export function createClientStore(ctx) {
       saving: true,
       savingKey,
       error: null,
+      errorSource: null,
       ...(optimisticConfig ? { config: optimisticConfig } : {}),
     });
     try {
@@ -238,6 +242,7 @@ export function createClientStore(ctx) {
         ...(isOldHost ? { hostOutdated: true } : {}),
         // The settings page already shows a dedicated outdated-host notice; avoid a duplicate banner.
         error: isOldHost ? null : raw,
+        errorSource: isOldHost ? null : 'save',
       });
       throw err;
     }

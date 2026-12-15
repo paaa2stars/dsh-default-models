@@ -33,13 +33,19 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     );
   }
 
-  function renderCollapsibleSummary({ key, title, hint, expanded, onToggle }) {
+  function renderCollapsibleSummary({ key, title, hint, customizedCount, totalCount, expanded, onToggle }) {
+    const canToggle = customizedCount < totalCount;
+    const toggleLabel = expanded
+      ? customizedCount > 0
+        ? '仅显示已自定义'
+        : '收起'
+      : '显示全部';
     return h(
       'div',
       {
         key,
-        className: 'dsh-dm-row dsh-dm-summary-row',
-        onClick: onToggle,
+        className: `dsh-dm-row${canToggle ? ' dsh-dm-summary-row-expandable' : ''}`,
+        onClick: canToggle ? onToggle : undefined,
       },
       h(
         'div',
@@ -47,20 +53,22 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         h('div', { className: 'dsh-dm-label' }, title),
         h('div', { className: 'dsh-dm-hint' }, hint),
       ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'dsh-dm-btn dsh-dm-btn-soft',
-          'aria-expanded': expanded,
-          onClick: (e) => {
-            e.stopPropagation();
-            onToggle();
-          },
-        },
-        expanded ? '仅显示已自定义' : '显示全部',
-        ChevronIcon(expanded),
-      ),
+      canToggle
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-dm-btn dsh-dm-btn-soft',
+              'aria-expanded': expanded,
+              onClick: (e) => {
+                e.stopPropagation();
+                onToggle();
+              },
+            },
+            toggleLabel,
+            ChevronIcon(expanded),
+          )
+        : null,
     );
   }
 
@@ -74,6 +82,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
       store.load(false).catch(() => {});
     }, []);
 
+    const isLoading = snap.status === 'idle' || snap.status === 'loading';
     const groups = snap.catalog?.groups || [];
     const pinnedGlobal = getPinnedGlobal(snap.config);
     const scheduleDefCfg = snap.config.scheduleDefault || { selection: null };
@@ -137,7 +146,13 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
       h('h2', { className: 'dsh-dm-page-title' }, '默认模型'),
 
       hostOutdatedNotice,
-      snap.error ? h('div', { className: 'dsh-dm-error', role: 'alert' }, `保存失败：${snap.error}`) : null,
+      snap.error
+        ? h(
+            'div',
+            { className: 'dsh-dm-error', role: 'alert' },
+            `${snap.errorSource === 'load' ? '加载失败' : '保存失败'}：${snap.error}`,
+          )
+        : null,
 
       // Group 1: Global & Schedule Defaults
       h(
@@ -160,8 +175,8 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
                 'div',
                 { className: 'dsh-dm-hint' },
                 pinnedGlobal
-                  ? '已固定：在会话中临时切换模型不会改变全局默认'
-                  : 'DSH 原生行为：最近一次切换的模型即成为全局默认',
+                  ? '已固定，在会话中临时切换模型不会改写全局默认'
+                  : '未固定，最近一次在会话中切换的模型会成为全局默认',
               ),
             ),
             h(ModelPicker, {
@@ -174,7 +189,6 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
           ),
 
           // Schedule default model
-          // Row 3: Schedule global default model
           h(
             'div',
             { className: 'dsh-dm-row' },
@@ -182,7 +196,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
               'div',
               { className: 'dsh-dm-label-col' },
               h('div', { className: 'dsh-dm-label' }, '定时任务默认模型'),
-              h('div', { className: 'dsh-dm-hint' }, '未单独指定模型的定时任务使用此模型'),
+              h('div', { className: 'dsh-dm-hint' }, '未自定义模型的定时任务使用此模型'),
             ),
             h(ModelPicker, {
               value: scheduleDefCfg.selection,
@@ -210,33 +224,38 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         h(
           'div',
           { className: 'dsh-dm-card' },
-          snap.workspaces.length === 0
-            ? h('div', { className: 'dsh-dm-empty-row' }, '暂无已注册的工作区')
-            : [
-                renderCollapsibleSummary({
-                  key: 'ws-summary',
-                  title: `已自定义 ${customizedWorkspaces.length} / ${snap.workspaces.length} 个工作区`,
-                  hint: '作用于新会话和尚未开始对话的空白会话，未自定义的跟随全局默认',
-                  expanded: showWorkspaces,
-                  onToggle: () => setShowWorkspaces((v) => !v),
-                }),
-                ...visibleWorkspaces.map((ws) => {
-                  const sel = snap.config.workspaces?.[ws.id]?.selection ?? null;
-                  const rowBusy = snap.savingKey === `workspace:${ws.id}`;
-                  return h(
-                    'div',
-                    { key: ws.id, className: 'dsh-dm-row' },
-                    h(
+          isLoading
+            ? h('div', { className: 'dsh-dm-empty-row' }, '加载中…')
+            : snap.workspaces.length === 0
+              ? h('div', { className: 'dsh-dm-empty-row' }, '暂无已注册的工作区')
+              : [
+                  renderCollapsibleSummary({
+                    key: 'ws-summary',
+                    title: `已自定义 ${customizedWorkspaces.length} / ${snap.workspaces.length} 个工作区`,
+                    hint: '作用于新建和空白会话，未自定义的跟随全局默认',
+                    customizedCount: customizedWorkspaces.length,
+                    totalCount: snap.workspaces.length,
+                    expanded: showWorkspaces,
+                    onToggle: () => setShowWorkspaces((v) => !v),
+                  }),
+                  ...visibleWorkspaces.map((ws) => {
+                    const sel = snap.config.workspaces?.[ws.id]?.selection ?? null;
+                    const rowBusy = snap.savingKey === `workspace:${ws.id}`;
+                    const wsName = ws.title || ws.id;
+                    return h(
                       'div',
-                      { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                      { key: ws.id, className: 'dsh-dm-row' },
                       h(
                         'div',
-                        { className: 'dsh-dm-label' },
-                        h('span', null, ws.title || ws.id),
-                        sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已自定义') : null,
+                        { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                        h(
+                          'div',
+                          { className: 'dsh-dm-label' },
+                          h('span', { className: 'dsh-dm-label-text', title: wsName }, wsName),
+                          sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已自定义') : null,
+                        ),
+                        ws.path ? h('div', { className: 'dsh-dm-item-path', title: ws.path }, ws.path) : null,
                       ),
-                      ws.path ? h('div', { className: 'dsh-dm-item-path', title: ws.path }, ws.path) : null,
-                    ),
                     h(
                       'div',
                       { className: 'dsh-dm-controls' },
@@ -286,38 +305,46 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         h(
           'div',
           { className: 'dsh-dm-card' },
-          snap.schedules.length === 0
-            ? h('div', { className: 'dsh-dm-empty-row' }, '暂无定时任务')
-            : [
-                renderCollapsibleSummary({
-                  key: 'sched-summary',
-                  title: `已自定义 ${customizedSchedules.length} / ${snap.schedules.length} 个定时任务`,
-                  hint: '未自定义的跟随定时任务默认模型',
-                  expanded: showSchedules,
-                  onToggle: () => setShowSchedules((v) => !v),
-                }),
-                ...visibleSchedules.map((task) => {
-                  const sel = snap.config.schedules?.[task.id]?.selection ?? null;
-                  const rowBusy = snap.savingKey === `schedule:${task.id}`;
-                  return h(
-                    'div',
-                    { key: task.id, className: 'dsh-dm-row' },
-                    h(
+          isLoading
+            ? h('div', { className: 'dsh-dm-empty-row' }, '加载中…')
+            : snap.schedules.length === 0
+              ? h('div', { className: 'dsh-dm-empty-row' }, '暂无定时任务')
+              : [
+                  renderCollapsibleSummary({
+                    key: 'sched-summary',
+                    title: `已自定义 ${customizedSchedules.length} / ${snap.schedules.length} 个定时任务`,
+                    hint: scheduleDefCfg.selection
+                      ? '未自定义的跟随定时任务默认模型'
+                      : '未自定义的跟随工作区 / 全局默认',
+                    customizedCount: customizedSchedules.length,
+                    totalCount: snap.schedules.length,
+                    expanded: showSchedules,
+                    onToggle: () => setShowSchedules((v) => !v),
+                  }),
+                  ...visibleSchedules.map((task) => {
+                    const sel = snap.config.schedules?.[task.id]?.selection ?? null;
+                    const rowBusy = snap.savingKey === `schedule:${task.id}`;
+                    const taskName = task.title || task.id;
+                    const taskSub = task.cwd || task.id;
+                    return h(
                       'div',
-                      { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                      { key: task.id, className: 'dsh-dm-row' },
                       h(
                         'div',
-                        { className: 'dsh-dm-label' },
-                        h('span', null, task.title || task.id),
+                        { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
                         h(
-                          'span',
-                          { className: 'dsh-dm-badge' },
-                          formatScheduleStatus(task.status),
+                          'div',
+                          { className: 'dsh-dm-label' },
+                          h('span', { className: 'dsh-dm-label-text', title: taskName }, taskName),
+                          h(
+                            'span',
+                            { className: 'dsh-dm-badge' },
+                            formatScheduleStatus(task.status),
+                          ),
+                          sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已自定义') : null,
                         ),
-                        sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已自定义') : null,
+                        h('div', { className: 'dsh-dm-item-path', title: taskSub }, taskSub),
                       ),
-                      h('div', { className: 'dsh-dm-item-path' }, task.cwd || task.id),
-                    ),
                     h(
                       'div',
                       { className: 'dsh-dm-controls' },
@@ -362,21 +389,25 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
           'div',
           { className: 'dsh-dm-group-head' },
           h('h3', { className: 'dsh-dm-group-title' }, '模型默认思考强度'),
-          h('span', { className: 'dsh-dm-group-sub' }, '选用该模型且未手动选择强度时生效'),
+          h('span', { className: 'dsh-dm-group-sub' }, '未单独指定思考强度时生效'),
         ),
         h(
           'div',
           { className: 'dsh-dm-card' },
-          totalReasoningModels === 0
-            ? h('div', { className: 'dsh-dm-empty-row' }, '暂无支持调节思考强度的模型')
-            : [
-                renderCollapsibleSummary({
-                  key: 'reasoning-summary',
-                  title: `已自定义 ${customizedReasoningEntries.length} / ${totalReasoningModels} 个模型`,
-                  hint: '仅列出支持调节思考强度的模型，未自定义的跟随服务商默认',
-                  expanded: showReasoningModels,
-                  onToggle: () => setShowReasoningModels((v) => !v),
-                }),
+          isLoading
+            ? h('div', { className: 'dsh-dm-empty-row' }, '加载中…')
+            : totalReasoningModels === 0
+              ? h('div', { className: 'dsh-dm-empty-row' }, '暂无支持调节思考强度的模型')
+              : [
+                  renderCollapsibleSummary({
+                    key: 'reasoning-summary',
+                    title: `已自定义 ${customizedReasoningEntries.length} / ${totalReasoningModels} 个模型`,
+                    hint: '仅列出支持调节思考强度的模型，未自定义的跟随供应商默认',
+                    customizedCount: customizedReasoningEntries.length,
+                    totalCount: totalReasoningModels,
+                    expanded: showReasoningModels,
+                    onToggle: () => setShowReasoningModels((v) => !v),
+                  }),
                 ...(showReasoningModels
                   ? reasoningGroups.map((group) =>
                       h(
@@ -417,7 +448,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         'div',
         { className: 'dsh-dm-priority' },
         h('p', null, '模型优先级：单个定时任务 ＞ 定时任务默认 ＞ 工作区默认 ＞ 全局默认'),
-        h('p', null, '思考强度优先级：手动选择 ＞ 模型默认思考强度 ＞ 服务商默认'),
+        h('p', null, '思考强度优先级：手动选择 ＞ 模型默认思考强度 ＞ 供应商默认'),
       ),
     );
   };
@@ -447,6 +478,10 @@ function renderReasoningModelRow({
   const adapterDefaultLabel = rawAdapterDefault
     ? adapterEffortObj?.name || rawAdapterDefault
     : '未指定';
+  const isOrphanOverride = Boolean(
+    override && override !== UNSET_REASONING_EFFORT && !efforts.some((e) => e.id === override),
+  );
+  const modelName = model.name || model.id;
 
   return h(
     'div',
@@ -457,7 +492,7 @@ function renderReasoningModelRow({
       h(
         'div',
         { className: 'dsh-dm-label' },
-        h('span', null, model.name || model.id),
+        h('span', { className: 'dsh-dm-label-text', title: modelName }, modelName),
         providerName ? h('span', { className: 'dsh-dm-badge' }, providerName) : null,
         override ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已自定义') : null,
       ),
@@ -473,15 +508,18 @@ function renderReasoningModelRow({
           style: { minWidth: '150px', maxWidth: '220px' },
           value: override,
           disabled: rowBusy,
-          'aria-label': `${model.name || model.id} 默认思考强度`,
+          'aria-label': `${modelName} 默认思考强度`,
           onChange: (e) => {
             store.setModelReasoningDefault(providerId, model.id, e.target.value || null).catch(() => {});
           },
         },
-        h('option', { value: '' }, `跟随服务商默认：${adapterDefaultLabel}`),
+        h('option', { value: '' }, `跟随供应商默认：${adapterDefaultLabel}`),
+        isOrphanOverride
+          ? h('option', { value: override }, `${override}（已不可用）`)
+          : null,
         efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
-        rawAdapterDefault
-          ? h('option', { value: UNSET_REASONING_EFFORT }, '不指定（交由服务端决定）')
+        rawAdapterDefault || override === UNSET_REASONING_EFFORT
+          ? h('option', { value: UNSET_REASONING_EFFORT }, '不指定（由供应商决定）')
           : null,
       ),
       override
