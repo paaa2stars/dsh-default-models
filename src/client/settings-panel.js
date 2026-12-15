@@ -73,33 +73,6 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
             '分别固定全局默认、每个工作区的默认模型与定时任务默认模型，互不覆盖。',
           ),
         ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-dm-btn',
-            disabled: snap.status === 'loading' || snap.saving,
-            onClick: () => store.load(false).catch(() => {}),
-          },
-          h(
-            'svg',
-            {
-              width: 12,
-              height: 12,
-              viewBox: '0 0 16 16',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 1.5,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              className: snap.status === 'loading' ? 'dsh-dm-spin' : undefined,
-              'aria-hidden': 'true',
-            },
-            h('path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.4-3.65' }),
-            h('path', { d: 'M13.5 2.5v2.8h-2.8' }),
-          ),
-          h('span', null, '刷新'),
-        ),
       ),
 
       snap.error ? h('div', { className: 'dsh-dm-error' }, `请求失败：${snap.error}`) : null,
