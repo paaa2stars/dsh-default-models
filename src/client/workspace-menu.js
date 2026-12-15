@@ -139,7 +139,7 @@ export function mountWorkspaceContextMenu(ctx, store, React) {
 
           children.push({
             id: 'configure',
-            label: '详细配置（含推理强度）…',
+            label: '更多设置（含思考强度）…',
             separatorBefore: true,
             run: () => {
               store.openModal({

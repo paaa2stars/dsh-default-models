@@ -2,8 +2,8 @@
  * Browser client entrypoint for `dsh-default-models`.
  *
  * Mounts three UI integrations:
- *   1. Official `settings.models.footer` slot ("设置 → 模型") for Global Lock, Schedule Default,
- *      and consolidated Workspace/Schedule overview.
+ *   1. Standalone `settings.section` page ("设置 → 默认模型") for the global default, schedule
+ *      default, per-workspace / per-schedule overrides and per-model reasoning defaults.
  *   2. Official `contextMenus` (`target: 'workspace'`) for per-workspace default model selection.
  *   3. Lightweight Portal overlay inside `[data-testid="task-manager-page"]` ("自动化任务")
  *      plus the Workspace detail modal host mounted in `shell.overlay`.

@@ -40,32 +40,69 @@ async function apiRequest(subpath, options = {}) {
   return data;
 }
 
+function formatEffortSuffix(sel, model) {
+  if (!sel?.reasoningEffort) return '';
+  const eff = model?.reasoning?.efforts?.find?.((e) => e.id === sel.reasoningEffort);
+  return ` · ${eff?.name || sel.reasoningEffort}`;
+}
+
 export function formatSelection(sel, groups) {
   if (!sel || !sel.provider || !sel.model) return '';
   let modelName = sel.model;
   let providerName = sel.provider;
+  let model;
   if (Array.isArray(groups)) {
     const group = groups.find((g) => g.id === sel.provider);
     if (group) {
       providerName = group.name || group.id;
-      const model = Array.isArray(group.models) ? group.models.find((m) => m.id === sel.model) : undefined;
+      model = Array.isArray(group.models) ? group.models.find((m) => m.id === sel.model) : undefined;
       if (model?.name) modelName = model.name;
     }
   }
-  const effort = sel.reasoningEffort ? ` · ${sel.reasoningEffort}` : '';
-  return `${modelName} (${providerName})${effort}`;
+  return `${modelName} (${providerName})${formatEffortSuffix(sel, model)}`;
 }
 
 export function formatSelectionShort(sel, groups) {
   if (!sel || !sel.provider || !sel.model) return '';
   let modelName = sel.model;
+  let model;
   if (Array.isArray(groups)) {
     const group = groups.find((g) => g.id === sel.provider);
-    const model = group?.models?.find((m) => m.id === sel.model);
+    model = group?.models?.find((m) => m.id === sel.model);
     if (model?.name) modelName = model.name;
   }
-  const effort = sel.reasoningEffort ? ` · ${sel.reasoningEffort}` : '';
-  return `${modelName}${effort}`;
+  return `${modelName}${formatEffortSuffix(sel, model)}`;
+}
+
+/**
+ * Single source of truth for the "inherit" option labels shown at every layer, so the
+ * settings page, workspace modal and schedule page all describe the fallback chain the same way:
+ *   schedule task → schedule default → workspace default → global default.
+ */
+export function getPinnedGlobal(config) {
+  const gd = config?.globalDefault;
+  return gd?.enabled && gd?.selection ? gd.selection : null;
+}
+
+export function describeInheritLabels(snap) {
+  const groups = snap.catalog?.groups || [];
+  const pinned = getPinnedGlobal(snap.config);
+  const effectiveGlobal = pinned || snap.hostDefault || null;
+  const scheduleDefault = snap.config?.scheduleDefault?.selection ?? null;
+
+  const withModel = (text, sel) => (sel ? `${text}：${formatSelection(sel, groups)}` : text);
+  const workspaceChain = '跟随工作区 / 全局默认';
+
+  return {
+    // Option inside the global picker meaning "don't pin".
+    globalUnpinned: withModel('跟随最近使用', pinned ? null : snap.hostDefault),
+    // Workspace rows: fall back to the global default.
+    workspace: withModel('跟随全局默认', effectiveGlobal),
+    // Schedule default: falls back to the task's workspace default, then global.
+    scheduleDefault: workspaceChain,
+    // Single schedule task: falls back to the schedule default, else workspace / global.
+    scheduleTask: scheduleDefault ? withModel('跟随定时任务默认', scheduleDefault) : workspaceChain,
+  };
 }
 
 export function getModelInfo(sel, groups) {
@@ -118,14 +155,6 @@ export function createClientStore(ctx) {
   function setState(patch) {
     state = { ...state, ...patch };
     emit();
-  }
-
-  function formatMutationError(err, subpath) {
-    const raw = err instanceof Error ? err.message : String(err);
-    if (subpath === 'model-reasoning' && /unknown endpoint|404/i.test(raw)) {
-      return '后台插件仍是旧版本（前端已热更新，但 DSH 后台进程尚未重启）。请完全退出（⌘Q）并重新启动 DeepSeek Harness 后再修改。';
-    }
-    return raw;
   }
 
   async function load(silent = false) {
@@ -207,7 +236,8 @@ export function createClientStore(ctx) {
         savingKey: null,
         ...(optimisticConfig ? { config: prevConfig } : {}),
         ...(isOldHost ? { hostOutdated: true } : {}),
-        error: formatMutationError(err, subpath),
+        // The settings page already shows a dedicated outdated-host notice; avoid a duplicate banner.
+        error: isOldHost ? null : raw,
       });
       throw err;
     }

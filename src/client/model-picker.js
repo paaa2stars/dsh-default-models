@@ -2,7 +2,7 @@
  * Reusable Provider/Model/ReasoningEffort selector and Workspace Modal dialog.
  */
 
-import { formatSelection, getModelInfo } from './api.js';
+import { describeInheritLabels, getModelInfo } from './api.js';
 
 const KEY_SEP = '\u0000';
 
@@ -35,6 +35,10 @@ export function createModelPickerComponent(React) {
     const selectedKey = encodeKey(value);
     const modelInfo = getModelInfo(value, groups);
     const efforts = modelInfo?.reasoning?.efforts ?? [];
+    const defaultEffortId = modelInfo?.reasoning?.defaultEffort;
+    const defaultEffortName = defaultEffortId
+      ? efforts.find((e) => e.id === defaultEffortId)?.name || defaultEffortId
+      : '';
 
     // Check if the currently saved selection is missing from catalog (e.g. removed provider/model).
     const isOrphan = Boolean(value && selectedKey && !modelInfo);
@@ -80,7 +84,7 @@ export function createModelPickerComponent(React) {
         },
         inheritLabel !== undefined ? h('option', { value: '' }, inheritLabel) : null,
         isOrphan
-          ? h('option', { value: selectedKey }, `${value.model} (${value.provider} · 当前不可用)`)
+          ? h('option', { value: selectedKey }, `${value.model} (${value.provider} · 已不可用)`)
           : null,
         (groups || []).map((group) =>
           h(
@@ -104,10 +108,11 @@ export function createModelPickerComponent(React) {
               style: compact ? { height: '28px' } : undefined,
               value: value?.reasoningEffort || '',
               disabled,
-              title: '推理强度',
+              title: '思考强度',
+              'aria-label': '思考强度',
               onChange: handleEffortChange,
             },
-            h('option', { value: '' }, '默认强度'),
+            h('option', { value: '' }, defaultEffortName ? `默认（${defaultEffortName}）` : '默认强度'),
             efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
           )
         : null,
@@ -116,7 +121,7 @@ export function createModelPickerComponent(React) {
 }
 
 /**
- * Modal overlay used by the Workspace context menu's "详细配置（含推理强度）…" action.
+ * Modal overlay used by the Workspace context menu's "更多设置（含思考强度）…" action.
  */
 export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicker) {
   const h = React.createElement;
@@ -147,18 +152,18 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
     if (!req || req.kind !== 'workspace') return null;
 
     const groups = snap.catalog?.groups || [];
-    const fallbackLabel = snap.config.globalDefault?.enabled && snap.config.globalDefault?.selection
-      ? `跟随固定全局默认（${formatSelection(snap.config.globalDefault.selection, groups)}）`
-      : snap.hostDefault
-        ? `跟随全局默认（${formatSelection(snap.hostDefault, groups)}）`
-        : '跟随全局默认';
+    const fallbackLabel = describeInheritLabels(snap).workspace;
 
     async function handleSave() {
-      await store.setWorkspaceDefault(req.workspaceId, draft, {
-        path: req.path,
-        title: req.title,
-      });
-      store.closeModal();
+      try {
+        await store.setWorkspaceDefault(req.workspaceId, draft, {
+          path: req.path,
+          title: req.title,
+        });
+        store.closeModal();
+      } catch {
+        // Keep the dialog open; the store surfaces the error inline.
+      }
     }
 
     const content = h(
@@ -172,7 +177,7 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
       h(
         'div',
         { className: 'dsh-dm-modal', role: 'dialog', 'aria-modal': 'true' },
-        h('h3', { className: 'dsh-dm-modal-title' }, `工作区默认模型 · ${req.title || req.workspaceId}`),
+        h('h3', { className: 'dsh-dm-modal-title' }, `「${req.title || req.workspaceId}」的默认模型`),
         req.path ? h('p', { className: 'dsh-dm-modal-desc' }, req.path) : null,
         h(ModelPicker, {
           value: draft,
@@ -184,7 +189,7 @@ export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicke
         h(
           'p',
           { className: 'dsh-dm-hint', style: { marginTop: '10px' } },
-          '作用于该工作区新建会话及尚未开始对话的空白会话，不影响已进行过对话的旧会话。',
+          '作用于该工作区的新会话和尚未开始对话的空白会话，已有对话的会话不受影响。',
         ),
         snap.error ? h('div', { className: 'dsh-dm-error' }, snap.error) : null,
         h(

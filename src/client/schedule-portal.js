@@ -6,10 +6,10 @@
  * anchors and mounts native-themed controls via `ReactDOM.createPortal`.
  *
  * Graceful fallback: The exact same schedule default & per-task overrides are ALSO editable
- * inside the official `settings.models.footer` slot ("设置 → 模型").
+ * on the plugin's own settings page ("设置 → 默认模型").
  */
 
-import { formatSelection } from './api.js';
+import { describeInheritLabels } from './api.js';
 
 const HEADER_MOUNT_ATTR = 'data-dsh-dm-mount';
 const HEADER_MOUNT_VAL = 'schedule-header';
@@ -205,15 +205,11 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
     const groups = snap.catalog?.groups || [];
     const scheduleDefSel = snap.config.scheduleDefault?.selection ?? null;
 
+    const inherit = describeInheritLabels(snap);
     const portals = [];
 
     // Portal 1: Schedule page header — Schedule Global Default Model
     if (mounts.headerHost) {
-      const fallbackText =
-        snap.config.globalDefault?.enabled && snap.config.globalDefault?.selection
-          ? `跟随工作区 / 全局（${formatSelection(snap.config.globalDefault.selection, groups)}）`
-          : '跟随工作区 / 全局默认';
-
       portals.push(
         ReactDOM.createPortal(
           h(
@@ -224,8 +220,8 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               value: scheduleDefSel,
               groups,
               compact: true,
-              inheritLabel: fallbackText,
-              disabled: snap.saving,
+              inheritLabel: inherit.scheduleDefault,
+              disabled: snap.savingKey === 'schedule-default',
               onChange: (nextSel) => {
                 store.setScheduleDefault(nextSel).catch(() => {});
               },
@@ -245,19 +241,12 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
         ? snap.config.schedules?.[taskId]?.selection ?? null
         : pendingNewSelection;
 
-      const inheritDesc = scheduleDefSel
-        ? `跟随定时默认（${formatSelection(scheduleDefSel, groups)}）`
-        : snap.config.globalDefault?.enabled && snap.config.globalDefault?.selection
-          ? `跟随工作区 / 全局（${formatSelection(snap.config.globalDefault.selection, groups)}）`
-          : '跟随定时默认 / 工作区默认';
-
       portals.push(
         ReactDOM.createPortal(
           h(
             'div',
             {
               className: 'dsh-dm-sched-editor-field',
-              // Keep interactive even if native editor marks itself held while running? No, respect normal UX.
               onClick: (e) => e.stopPropagation(),
             },
             h(
@@ -267,14 +256,14 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               h(
                 'span',
                 { className: `dsh-dm-badge ${taskSelection ? 'dsh-dm-badge-active' : ''}` },
-                taskSelection ? '专属覆写' : scheduleDefSel ? '继承定时默认' : '继承工作区 / 全局',
+                taskSelection ? '已单独指定' : '跟随默认',
               ),
             ),
             h(ModelPicker, {
               value: taskSelection,
               groups,
-              inheritLabel: inheritDesc,
-              disabled: snap.saving,
+              inheritLabel: inherit.scheduleTask,
+              disabled: isExisting && snap.savingKey === `schedule:${taskId}`,
               onChange: (nextSel) => {
                 if (isExisting) {
                   store
@@ -293,8 +282,8 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               'div',
               { className: 'dsh-dm-hint' },
               isExisting
-                ? '即时生效，无需点下方任务保存按钮；触发该定时任务时自动切换至此处指定的模型。'
-                : '新建任务保存后将自动绑定此处选择的运行模型。',
+                ? '修改后立即保存，无需点击任务的保存按钮。'
+                : '任务创建后将自动使用此处选择的模型。',
             ),
           ),
           mounts.editorHost,

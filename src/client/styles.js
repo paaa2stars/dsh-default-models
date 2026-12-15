@@ -146,56 +146,6 @@ const CSS_TEXT = `
   cursor: not-allowed;
 }
 
-/* Native pill toggle switch */
-.dsh-dm-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 36px;
-  height: 20px;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.dsh-dm-switch input {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.dsh-dm-switch-track {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.32));
-  transition: background 160ms ease;
-}
-
-.dsh-dm-switch-thumb {
-  position: absolute;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  transition: transform 160ms ease;
-}
-
-.dsh-dm-switch input:checked + .dsh-dm-switch-track {
-  background: var(--dsw-alias-button-primary-fill, #2563eb);
-}
-
-.dsh-dm-switch input:checked ~ .dsh-dm-switch-thumb {
-  transform: translateX(16px);
-}
-
-.dsh-dm-switch input:disabled + .dsh-dm-switch-track {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .dsh-dm-btn {
   height: 30px;
   padding: 0 10px;
@@ -290,6 +240,10 @@ const CSS_TEXT = `
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary, #888);
+}
+
+.dsh-dm-priority p {
+  margin: 0;
 }
 
 .dsh-dm-btn-soft {
