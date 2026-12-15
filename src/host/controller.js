@@ -9,6 +9,7 @@
  *   4. Keep live untouched blank sessions synced when workspace/global defaults change.
  */
 
+import { readFileSync } from 'node:fs';
 import {
   makeModelKey,
   normalizePathKey,
@@ -22,6 +23,21 @@ import {
   findTasksForSession,
   summarizeScheduleEntry,
 } from './schedule-match.js';
+
+const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+
+function unwrapCordisService(svc) {
+  return svc && typeof svc === 'object' && svc[CORDIS_ORIGINAL] ? svc[CORDIS_ORIGINAL] : svc;
+}
+
+const PLUGIN_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    return typeof pkg?.version === 'string' ? pkg.version : '';
+  } catch {
+    return '';
+  }
+})();
 
 export class DefaultModelsController {
   /**
@@ -91,13 +107,14 @@ export class DefaultModelsController {
     // Every DSH consumer (chat model picker catalog, resolveCallConfig, prepareCall, subagents, ACP)
     // flows through `normalizeModelInfo`, so one hook covers the entire runtime uniformly.
     ctx.inject(['llm'], (scope) => {
-      const llm = scope.llm;
+      const llm = unwrapCordisService(scope.llm);
       if (!llm || typeof llm.normalizeModelInfo !== 'function') return;
+      const hadOwn = Object.prototype.hasOwnProperty.call(llm, 'normalizeModelInfo');
       const originalNormalize = llm.normalizeModelInfo;
       const boundOriginal = originalNormalize.bind(llm);
       this.originalNormalizeModelInfo = boundOriginal;
 
-      llm.normalizeModelInfo = (registration, model, resolved) => {
+      const wrappedNormalize = (registration, model, resolved) => {
         const info = boundOriginal(registration, model, resolved);
         if (info?.reasoning && Array.isArray(info.reasoning.efforts)) {
           const key = makeModelKey(info.provider, info.id);
@@ -108,10 +125,15 @@ export class DefaultModelsController {
         }
         return info;
       };
+      llm.normalizeModelInfo = wrappedNormalize;
 
       scope.effect(() => () => {
-        if (llm.normalizeModelInfo !== originalNormalize) {
-          llm.normalizeModelInfo = originalNormalize;
+        if (llm.normalizeModelInfo === wrappedNormalize) {
+          if (hadOwn) {
+            llm.normalizeModelInfo = originalNormalize;
+          } else {
+            delete llm.normalizeModelInfo;
+          }
         }
         if (this.originalNormalizeModelInfo === boundOriginal) {
           this.originalNormalizeModelInfo = null;
@@ -573,6 +595,7 @@ export class DefaultModelsController {
       this.listSchedules(),
     ]);
     return {
+      pluginVersion: PLUGIN_VERSION,
       config: this.store.getSnapshot(),
       hostDefault: this.getHostDefaultModel(),
       workspaces: this.listWorkspaces(),

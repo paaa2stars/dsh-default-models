@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
     'use strict';
     const React = require('react');
     const ReactDOM = require('react-dom');
+    const __DSH_DM_VERSION__ = ${JSON.stringify(PKG.version)};
 
 ${body
   .split('\n')

@@ -564,6 +564,11 @@ test('HTTP API handler supports full CRUD and resolution preview', async () => {
     assert.equal(r6.status, 200);
     assert.equal(r6.json.config.workspaces['ws-1'], undefined);
 
+    // GET /state includes pluginVersion matching package.json
+    const rState = await invokeHandler(handler, 'GET', '/state');
+    assert.equal(rState.status, 200);
+    assert.match(rState.json.pluginVersion, /^\d+\.\d+\.\d+/);
+
     // POST /model-reasoning — set and clear per-model default reasoning effort
     const rMr1 = await invokeHandler(handler, 'POST', '/model-reasoning', {
       provider: 'magpie',
@@ -665,6 +670,58 @@ test('controller overrides per-model reasoning.defaultEffort via llm.normalizeMo
     // 4. Disposing restores original llm.normalizeModelInfo
     ctx.dispose();
     assert.equal(llm.normalizeModelInfo, origNormalize);
+
+    // 5. Prototype method behind a Cordis traceable proxy is also patched and cleanly deleted on dispose
+    class MockLlmService {
+      normalizeModelInfo(registration, model, resolved) {
+        return { provider: registration.provider.id, id: model, ...resolved };
+      }
+    }
+    const rawLlm = new MockLlmService();
+    const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+    const proxiedLlm = new Proxy(rawLlm, {
+      get(target, prop, receiver) {
+        if (prop === CORDIS_ORIGINAL) return target;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    const proxyCtx = createMockContext();
+    const origGet = proxyCtx.get;
+    proxyCtx.get = (k) => (k === 'llm' ? proxiedLlm : origGet(k));
+    const origInject = proxyCtx.inject;
+    proxyCtx.inject = (deps, cb) => {
+      if (deps.includes('llm')) {
+        const disposers = [];
+        const scope = {
+          llm: proxiedLlm,
+          effect(fn) {
+            const d = fn();
+            if (typeof d === 'function') disposers.push(d);
+          },
+        };
+        cb(scope);
+        const prevDispose = proxyCtx.dispose;
+        proxyCtx.dispose = () => {
+          for (const d of disposers) d();
+          prevDispose();
+        };
+        return;
+      }
+      return origInject(deps, cb);
+    };
+    const controller2 = new DefaultModelsController(proxyCtx, store);
+    controller2.mount();
+    assert.ok(Object.prototype.hasOwnProperty.call(rawLlm, 'normalizeModelInfo'));
+    const res = rawLlm.normalizeModelInfo(
+      { provider: { id: 'magpie' } },
+      'zcode/GLM-5.4',
+      { name: 'GLM-5.4', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    );
+    assert.equal(res.reasoning.defaultEffort, 'high');
+    proxyCtx.dispose();
+    assert.equal(Object.prototype.hasOwnProperty.call(rawLlm, 'normalizeModelInfo'), false);
+    assert.equal(rawLlm.normalizeModelInfo, MockLlmService.prototype.normalizeModelInfo);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

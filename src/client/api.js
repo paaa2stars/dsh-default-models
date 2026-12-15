@@ -76,10 +76,15 @@ export function getModelInfo(sel, groups) {
 }
 
 export function createClientStore(ctx) {
+  const clientVersion = typeof __DSH_DM_VERSION__ === 'string' ? __DSH_DM_VERSION__ : '';
   let state = {
     status: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
     saving: false,
+    savingKey: null,
     error: null,
+    clientVersion,
+    hostVersion: null,
+    hostOutdated: false,
     config: {
       version: 1,
       globalDefault: { enabled: false, selection: null },
@@ -98,6 +103,7 @@ export function createClientStore(ctx) {
 
   const listeners = new Set();
   let inflight = null;
+  let mutationEpoch = 0;
 
   function emit() {
     for (const fn of listeners) {
@@ -114,17 +120,31 @@ export function createClientStore(ctx) {
     emit();
   }
 
+  function formatMutationError(err, subpath) {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (subpath === 'model-reasoning' && /unknown endpoint|404/i.test(raw)) {
+      return '后台插件仍是旧版本（前端已热更新，但 DSH 后台进程尚未重启）。请完全退出（⌘Q）并重新启动 DeepSeek Harness 后再修改。';
+    }
+    return raw;
+  }
+
   async function load(silent = false) {
     if (inflight) return inflight;
     if (!silent && state.status === 'idle') {
       setState({ status: 'loading', error: null });
     }
+    const startEpoch = mutationEpoch;
     inflight = apiRequest('state', { method: 'GET' })
       .then((res) => {
+        const hostVersion = typeof res.pluginVersion === 'string' ? res.pluginVersion : null;
+        const hostOutdated = Boolean(clientVersion && hostVersion !== clientVersion);
+        const keepMutatedConfig = startEpoch !== mutationEpoch;
         setState({
           status: 'ready',
           error: null,
-          config: res.config ?? state.config,
+          hostVersion,
+          hostOutdated,
+          ...(keepMutatedConfig ? {} : { config: res.config ?? state.config }),
           hostDefault: res.hostDefault ?? null,
           workspaces: Array.isArray(res.workspaces) ? res.workspaces : [],
           schedules: Array.isArray(res.schedules) ? res.schedules : [],
@@ -149,8 +169,16 @@ export function createClientStore(ctx) {
     return inflight;
   }
 
-  async function mutate(subpath, payload) {
-    setState({ saving: true, error: null });
+  async function mutate(subpath, payload, opts = {}) {
+    const { savingKey = subpath, optimisticConfig = null, skipReload = false } = opts;
+    const prevConfig = state.config;
+    mutationEpoch += 1;
+    setState({
+      saving: true,
+      savingKey,
+      error: null,
+      ...(optimisticConfig ? { config: optimisticConfig } : {}),
+    });
     try {
       const res = await apiRequest(subpath, {
         method: 'POST',
@@ -158,6 +186,7 @@ export function createClientStore(ctx) {
       });
       setState({
         saving: false,
+        savingKey: null,
         config: res.config ?? state.config,
         ...(res.hostDefault !== undefined ? { hostDefault: res.hostDefault } : {}),
         ...(res.catalog !== undefined ? { catalog: res.catalog } : {}),
@@ -165,13 +194,20 @@ export function createClientStore(ctx) {
           ? { adapterDefaultEfforts: res.adapterDefaultEfforts }
           : {}),
       });
-      // Refresh catalog/lists lightly in background to stay synced.
-      load(true).catch(() => {});
+      if (!skipReload) {
+        // Refresh catalog/lists lightly in background to stay synced.
+        load(true).catch(() => {});
+      }
       return res;
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      const isOldHost = subpath === 'model-reasoning' && /unknown endpoint|404/i.test(raw);
       setState({
         saving: false,
-        error: err instanceof Error ? err.message : String(err),
+        savingKey: null,
+        ...(optimisticConfig ? { config: prevConfig } : {}),
+        ...(isOldHost ? { hostOutdated: true } : {}),
+        error: formatMutationError(err, subpath),
       });
       throw err;
     }
@@ -205,32 +241,59 @@ export function createClientStore(ctx) {
     },
     load,
     setGlobalDefault(enabled, selection) {
-      return mutate('global', { enabled, selection });
+      return mutate('global', { enabled, selection }, { savingKey: 'global' });
     },
     setScheduleDefault(selection) {
-      return mutate('schedule-default', { selection });
+      return mutate('schedule-default', { selection }, { savingKey: 'schedule-default' });
     },
     setWorkspaceDefault(workspaceId, selection, meta = {}) {
-      return mutate('workspace', {
-        workspaceId,
-        selection,
-        ...(meta.path ? { path: meta.path } : {}),
-        ...(meta.title ? { title: meta.title } : {}),
-      });
+      return mutate(
+        'workspace',
+        {
+          workspaceId,
+          selection,
+          ...(meta.path ? { path: meta.path } : {}),
+          ...(meta.title ? { title: meta.title } : {}),
+        },
+        { savingKey: `workspace:${workspaceId}` },
+      );
     },
     setScheduleTaskDefault(taskId, selection, meta = {}) {
-      return mutate('schedule', {
-        taskId,
-        selection,
-        ...(meta.title ? { title: meta.title } : {}),
-      });
+      return mutate(
+        'schedule',
+        {
+          taskId,
+          selection,
+          ...(meta.title ? { title: meta.title } : {}),
+        },
+        { savingKey: `schedule:${taskId}` },
+      );
     },
     async setModelReasoningDefault(provider, model, effort) {
-      const res = await mutate('model-reasoning', {
-        provider,
-        model,
-        effort: effort || null,
-      });
+      const key = makeClientModelKey(provider, model);
+      const nextEffort = effort || null;
+      const nextMap = { ...(state.config.modelReasoningDefaults || {}) };
+      if (key) {
+        if (nextEffort) nextMap[key] = nextEffort;
+        else delete nextMap[key];
+      }
+      const optimisticConfig = {
+        ...state.config,
+        modelReasoningDefaults: nextMap,
+      };
+      const res = await mutate(
+        'model-reasoning',
+        {
+          provider,
+          model,
+          effort: nextEffort,
+        },
+        {
+          savingKey: `reasoning:${key}`,
+          optimisticConfig,
+          skipReload: true,
+        },
+      );
       // Immediately refresh DSH's chat model picker catalog so switching models picks up the new default.
       try {
         ctx?.get?.('modelDirectories')?.catalog?.refresh?.();

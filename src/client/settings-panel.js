@@ -19,8 +19,65 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     );
   }
 
+  function ChevronIcon(open) {
+    return h(
+      'span',
+      {
+        className: `dsh-dm-chevron${open ? ' dsh-dm-chevron-open' : ''}`,
+        'aria-hidden': 'true',
+      },
+      h(
+        'svg',
+        {
+          width: 12,
+          height: 12,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+        h('path', { d: 'M4 6l4 4 4-4' }),
+      ),
+    );
+  }
+
+  function renderCollapsibleSummary({ key, title, hint, expanded, onToggle }) {
+    return h(
+      'div',
+      {
+        key,
+        className: 'dsh-dm-row dsh-dm-summary-row',
+        onClick: onToggle,
+      },
+      h(
+        'div',
+        { className: 'dsh-dm-label-col' },
+        h('div', { className: 'dsh-dm-label' }, title),
+        h('div', { className: 'dsh-dm-hint' }, hint),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'dsh-dm-btn dsh-dm-btn-soft',
+          'aria-expanded': expanded,
+          onClick: (e) => {
+            e.stopPropagation();
+            onToggle();
+          },
+        },
+        expanded ? '收起列表' : '展开配置',
+        ChevronIcon(expanded),
+      ),
+    );
+  }
+
   return function DefaultModelsSettingsPage() {
     const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const [showWorkspaces, setShowWorkspaces] = React.useState(false);
+    const [showSchedules, setShowSchedules] = React.useState(false);
     const [showReasoningModels, setShowReasoningModels] = React.useState(false);
 
     React.useEffect(() => {
@@ -33,6 +90,18 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     const reasoningDefaults = snap.config.modelReasoningDefaults || {};
     const adapterDefaults = snap.adapterDefaultEfforts || {};
     const effectiveGlobalSel = globalCfg.selection || snap.hostDefault || null;
+
+    // Workspaces customized vs all
+    const customizedWorkspaces = snap.workspaces.filter(
+      (ws) => Boolean(snap.config.workspaces?.[ws.id]?.selection),
+    );
+    const visibleWorkspaces = showWorkspaces ? snap.workspaces : customizedWorkspaces;
+
+    // Schedules customized vs all
+    const customizedSchedules = snap.schedules.filter(
+      (task) => Boolean(snap.config.schedules?.[task.id]?.selection),
+    );
+    const visibleSchedules = showSchedules ? snap.schedules : customizedSchedules;
 
     // Collect all reasoning-capable models grouped by provider.
     const reasoningGroups = [];
@@ -82,6 +151,14 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
       ? `跟随定时默认（${formatSelection(scheduleDefCfg.selection, groups)}）`
       : globalFallbackLabel;
 
+    const hostOutdatedNotice = snap.hostOutdated
+      ? h(
+          'div',
+          { className: 'dsh-dm-warn', role: 'status' },
+          `检测到前端界面已更新至 v${snap.clientVersion}，但 DeepSeek Harness 后台进程仍在运行旧版${snap.hostVersion ? `（v${snap.hostVersion}）` : ''}。请完全退出（⌘Q）并重新启动 DeepSeek Harness，使最新后台能力（如单模型默认思考强度）生效。`,
+        )
+      : null;
+
     return h(
       'div',
       { className: 'dsh-dm-page', 'aria-label': '默认模型设置' },
@@ -89,7 +166,8 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
       // Top page title outside cards (matching native "通用设置")
       h('h2', { className: 'dsh-dm-page-title' }, '默认模型'),
 
-      snap.error ? h('div', { className: 'dsh-dm-error' }, `请求失败：${snap.error}`) : null,
+      hostOutdatedNotice,
+      snap.error ? h('div', { className: 'dsh-dm-error', role: 'alert' }, `请求失败：${snap.error}`) : null,
 
       // Group 1: Global & Schedule Defaults
       h(
@@ -118,7 +196,8 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
             ),
             h(PillSwitch, {
               checked: Boolean(globalCfg.enabled),
-              disabled: snap.saving || (!effectiveGlobalSel && !firstCatalogSelection(groups)),
+              disabled:
+                snap.savingKey === 'global' || (!effectiveGlobalSel && !firstCatalogSelection(groups)),
               onChange: handleToggleGlobalLock,
             }),
           ),
@@ -139,7 +218,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
               inheritLabel: snap.hostDefault
                 ? `不锁定（${formatSelection(snap.hostDefault, groups)}）`
                 : '不锁定',
-              disabled: snap.saving,
+              disabled: snap.savingKey === 'global',
               onChange: handleGlobalModelChange,
             }),
           ),
@@ -158,7 +237,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
               value: scheduleDefCfg.selection,
               groups,
               inheritLabel: globalFallbackLabel,
-              disabled: snap.saving,
+              disabled: snap.savingKey === 'schedule-default',
               onChange: (nextSel) => {
                 store.setScheduleDefault(nextSel).catch(() => {});
               },
@@ -167,7 +246,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
         ),
       ),
 
-      // Group 2: Per-Workspace Defaults
+      // Group 2: Per-Workspace Defaults (collapsible)
       h(
         'section',
         { className: 'dsh-dm-group' },
@@ -182,58 +261,68 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
           { className: 'dsh-dm-card' },
           snap.workspaces.length === 0
             ? h('div', { className: 'dsh-dm-empty-row' }, '暂无已注册的工作区')
-            : snap.workspaces.map((ws) => {
-                const sel = snap.config.workspaces?.[ws.id]?.selection ?? null;
-                return h(
-                  'div',
-                  { key: ws.id, className: 'dsh-dm-row' },
-                  h(
+            : [
+                renderCollapsibleSummary({
+                  key: 'ws-summary',
+                  title: '按工作区指定默认模型',
+                  hint: `共 ${snap.workspaces.length} 个工作区，已自定义 ${customizedWorkspaces.length} 个`,
+                  expanded: showWorkspaces,
+                  onToggle: () => setShowWorkspaces((v) => !v),
+                }),
+                ...visibleWorkspaces.map((ws) => {
+                  const sel = snap.config.workspaces?.[ws.id]?.selection ?? null;
+                  const rowBusy = snap.savingKey === `workspace:${ws.id}`;
+                  return h(
                     'div',
-                    { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                    { key: ws.id, className: 'dsh-dm-row' },
                     h(
                       'div',
-                      { className: 'dsh-dm-label' },
-                      h('span', null, ws.title || ws.id),
-                      sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已定制') : null,
+                      { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                      h(
+                        'div',
+                        { className: 'dsh-dm-label' },
+                        h('span', null, ws.title || ws.id),
+                        sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已定制') : null,
+                      ),
+                      ws.path ? h('div', { className: 'dsh-dm-item-path', title: ws.path }, ws.path) : null,
                     ),
-                    ws.path ? h('div', { className: 'dsh-dm-item-path', title: ws.path }, ws.path) : null,
-                  ),
-                  h(
-                    'div',
-                    { className: 'dsh-dm-controls' },
-                    h(ModelPicker, {
-                      value: sel,
-                      groups,
-                      inheritLabel: globalFallbackLabel,
-                      disabled: snap.saving,
-                      onChange: (nextSel) => {
-                        store
-                          .setWorkspaceDefault(ws.id, nextSel, { path: ws.path, title: ws.title })
-                          .catch(() => {});
-                      },
-                    }),
-                    sel
-                      ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dsh-dm-btn dsh-dm-btn-ghost',
-                            disabled: snap.saving,
-                            onClick: () =>
-                              store
-                                .setWorkspaceDefault(ws.id, null, { path: ws.path, title: ws.title })
-                                .catch(() => {}),
-                          },
-                          '重置',
-                        )
-                      : null,
-                  ),
-                );
-              }),
+                    h(
+                      'div',
+                      { className: 'dsh-dm-controls' },
+                      h(ModelPicker, {
+                        value: sel,
+                        groups,
+                        inheritLabel: globalFallbackLabel,
+                        disabled: rowBusy,
+                        onChange: (nextSel) => {
+                          store
+                            .setWorkspaceDefault(ws.id, nextSel, { path: ws.path, title: ws.title })
+                            .catch(() => {});
+                        },
+                      }),
+                      sel
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dsh-dm-btn dsh-dm-btn-ghost',
+                              disabled: rowBusy,
+                              onClick: () =>
+                                store
+                                  .setWorkspaceDefault(ws.id, null, { path: ws.path, title: ws.title })
+                                  .catch(() => {}),
+                            },
+                            '重置',
+                          )
+                        : null,
+                    ),
+                  );
+                }),
+              ],
         ),
       ),
 
-      // Group 3: Per-Schedule Overrides
+      // Group 3: Per-Schedule Overrides (collapsible)
       h(
         'section',
         { className: 'dsh-dm-group' },
@@ -248,63 +337,73 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
           { className: 'dsh-dm-card' },
           snap.schedules.length === 0
             ? h('div', { className: 'dsh-dm-empty-row' }, '暂无定时任务')
-            : snap.schedules.map((task) => {
-                const sel = snap.config.schedules?.[task.id]?.selection ?? null;
-                return h(
-                  'div',
-                  { key: task.id, className: 'dsh-dm-row' },
-                  h(
+            : [
+                renderCollapsibleSummary({
+                  key: 'sched-summary',
+                  title: '按定时任务指定专属模型',
+                  hint: `共 ${snap.schedules.length} 个定时任务，已自定义 ${customizedSchedules.length} 个`,
+                  expanded: showSchedules,
+                  onToggle: () => setShowSchedules((v) => !v),
+                }),
+                ...visibleSchedules.map((task) => {
+                  const sel = snap.config.schedules?.[task.id]?.selection ?? null;
+                  const rowBusy = snap.savingKey === `schedule:${task.id}`;
+                  return h(
                     'div',
-                    { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
+                    { key: task.id, className: 'dsh-dm-row' },
                     h(
                       'div',
-                      { className: 'dsh-dm-label' },
-                      h('span', null, task.title || task.id),
+                      { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },
                       h(
-                        'span',
-                        { className: 'dsh-dm-badge' },
-                        task.status === 'active' ? '运行中' : task.status,
+                        'div',
+                        { className: 'dsh-dm-label' },
+                        h('span', null, task.title || task.id),
+                        h(
+                          'span',
+                          { className: 'dsh-dm-badge' },
+                          task.status === 'active' ? '运行中' : task.status,
+                        ),
+                        sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已定制') : null,
                       ),
-                      sel ? h('span', { className: 'dsh-dm-badge dsh-dm-badge-active' }, '已定制') : null,
+                      h('div', { className: 'dsh-dm-item-path' }, task.cwd || task.id),
                     ),
-                    h('div', { className: 'dsh-dm-item-path' }, task.cwd || task.id),
-                  ),
-                  h(
-                    'div',
-                    { className: 'dsh-dm-controls' },
-                    h(ModelPicker, {
-                      value: sel,
-                      groups,
-                      inheritLabel: scheduleFallbackLabel,
-                      disabled: snap.saving,
-                      onChange: (nextSel) => {
-                        store
-                          .setScheduleTaskDefault(task.id, nextSel, { title: task.title })
-                          .catch(() => {});
-                      },
-                    }),
-                    sel
-                      ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dsh-dm-btn dsh-dm-btn-ghost',
-                            disabled: snap.saving,
-                            onClick: () =>
-                              store
-                                .setScheduleTaskDefault(task.id, null, { title: task.title })
-                                .catch(() => {}),
-                          },
-                          '重置',
-                        )
-                      : null,
-                  ),
-                );
-              }),
+                    h(
+                      'div',
+                      { className: 'dsh-dm-controls' },
+                      h(ModelPicker, {
+                        value: sel,
+                        groups,
+                        inheritLabel: scheduleFallbackLabel,
+                        disabled: rowBusy,
+                        onChange: (nextSel) => {
+                          store
+                            .setScheduleTaskDefault(task.id, nextSel, { title: task.title })
+                            .catch(() => {});
+                        },
+                      }),
+                      sel
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dsh-dm-btn dsh-dm-btn-ghost',
+                              disabled: rowBusy,
+                              onClick: () =>
+                                store
+                                  .setScheduleTaskDefault(task.id, null, { title: task.title })
+                                  .catch(() => {}),
+                            },
+                            '重置',
+                          )
+                        : null,
+                    ),
+                  );
+                }),
+              ],
         ),
       ),
 
-      // Group 4: Per-Model Default Reasoning Effort
+      // Group 4: Per-Model Default Reasoning Effort (collapsible)
       h(
         'section',
         { className: 'dsh-dm-group' },
@@ -320,29 +419,13 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
           totalReasoningModels === 0
             ? h('div', { className: 'dsh-dm-empty-row' }, '当前暂无支持思考强度调节的模型')
             : [
-                h(
-                  'div',
-                  { key: 'reasoning-summary', className: 'dsh-dm-row' },
-                  h(
-                    'div',
-                    { className: 'dsh-dm-label-col' },
-                    h('div', { className: 'dsh-dm-label' }, '按模型自定义默认思考强度'),
-                    h(
-                      'div',
-                      { className: 'dsh-dm-hint' },
-                      `共 ${totalReasoningModels} 个支持思考强度的模型，已自定义 ${customizedReasoningEntries.length} 个`,
-                    ),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-dm-btn dsh-dm-btn-soft',
-                      onClick: () => setShowReasoningModels((v) => !v),
-                    },
-                    showReasoningModels ? '收起列表' : '展开配置',
-                  ),
-                ),
+                renderCollapsibleSummary({
+                  key: 'reasoning-summary',
+                  title: '按模型自定义默认思考强度',
+                  hint: `共 ${totalReasoningModels} 个支持思考强度的模型，已自定义 ${customizedReasoningEntries.length} 个`,
+                  expanded: showReasoningModels,
+                  onToggle: () => setShowReasoningModels((v) => !v),
+                }),
                 ...(showReasoningModels
                   ? reasoningGroups.map((group) =>
                       h(
@@ -357,7 +440,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
                             model: m,
                             reasoningDefaults,
                             adapterDefaults,
-                            saving: snap.saving,
+                            savingKey: snap.savingKey,
                             store,
                           }),
                         ),
@@ -371,7 +454,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
                         model,
                         reasoningDefaults,
                         adapterDefaults,
-                        saving: snap.saving,
+                        savingKey: snap.savingKey,
                         store,
                       }),
                     )),
@@ -395,12 +478,13 @@ function renderReasoningModelRow({
   model,
   reasoningDefaults,
   adapterDefaults,
-  saving,
+  savingKey,
   store,
 }) {
   const key = makeClientModelKey(providerId, model.id);
   const override = reasoningDefaults[key] || '';
   const efforts = model.reasoning?.efforts || [];
+  const rowBusy = savingKey === `reasoning:${key}`;
 
   // Determine the adapter's original defaultEffort (fallback to model.reasoning.defaultEffort when not overridden).
   const rawAdapterDefault =
@@ -436,7 +520,7 @@ function renderReasoningModelRow({
           className: 'dsh-dm-select',
           style: { minWidth: '150px', maxWidth: '220px' },
           value: override,
-          disabled: saving,
+          disabled: rowBusy,
           'aria-label': `${model.name || model.id} 默认思考强度`,
           onChange: (e) => {
             store.setModelReasoningDefault(providerId, model.id, e.target.value || null).catch(() => {});
@@ -454,7 +538,7 @@ function renderReasoningModelRow({
             {
               type: 'button',
               className: 'dsh-dm-btn dsh-dm-btn-ghost',
-              disabled: saving,
+              disabled: rowBusy,
               onClick: () => store.setModelReasoningDefault(providerId, model.id, null).catch(() => {}),
             },
             '重置',

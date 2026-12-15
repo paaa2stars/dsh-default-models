@@ -252,11 +252,37 @@ const CSS_TEXT = `
 }
 
 .dsh-dm-error {
-  padding: 8px 12px;
-  border-radius: var(--dsw-radius-md, 8px);
-  font-size: 12px;
+  padding: 10px 14px;
+  border-radius: var(--dsw-radius-md, 10px);
+  font-size: 12.5px;
+  line-height: 18px;
   color: var(--dsw-alias-state-error-primary, #dc2626);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent);
+}
+
+.dsh-dm-warn {
+  padding: 10px 14px;
+  border-radius: var(--dsw-radius-md, 10px);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-warning-primary, #b45309);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #f59e0b) 12%, transparent);
+}
+
+.dsh-dm-summary-row {
+  cursor: pointer;
+  user-select: none;
+}
+
+.dsh-dm-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 160ms ease;
+}
+
+.dsh-dm-chevron-open {
+  transform: rotate(180deg);
 }
 
 .dsh-dm-priority {
