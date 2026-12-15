@@ -76,7 +76,6 @@ export function mountWorkspaceContextMenu(ctx, store, React) {
                 for (const model of group.models || []) {
                   const active =
                     currentSel?.provider === group.id && currentSel?.model === model.id;
-                  const defaultEffort = model.reasoning?.defaultEffort;
                   children.push({
                     id: `pick:${group.id}:${model.id}`,
                     label: `${active ? '✓ ' : ''}${model.name || model.id} (${group.name || group.id})`,
@@ -85,11 +84,7 @@ export function mountWorkspaceContextMenu(ctx, store, React) {
                       store
                         .setWorkspaceDefault(
                           workspaceId,
-                          {
-                            provider: group.id,
-                            model: model.id,
-                            ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
-                          },
+                          { provider: group.id, model: model.id },
                           { path: wsPath, title: wsTitle },
                         )
                         .catch(() => {});
@@ -105,7 +100,6 @@ export function mountWorkspaceContextMenu(ctx, store, React) {
                 const subItems = (group.models || []).map((model) => {
                   const active =
                     currentSel?.provider === group.id && currentSel?.model === model.id;
-                  const defaultEffort = model.reasoning?.defaultEffort;
                   return {
                     id: `pick:${group.id}:${model.id}`,
                     label: `${active ? '✓ ' : ''}${model.name || model.id}`,
@@ -113,11 +107,7 @@ export function mountWorkspaceContextMenu(ctx, store, React) {
                       store
                         .setWorkspaceDefault(
                           workspaceId,
-                          {
-                            provider: group.id,
-                            model: model.id,
-                            ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
-                          },
+                          { provider: group.id, model: model.id },
                           { path: wsPath, title: wsTitle },
                         )
                         .catch(() => {});

@@ -35,10 +35,6 @@ export function createModelPickerComponent(React) {
     const selectedKey = encodeKey(value);
     const modelInfo = getModelInfo(value, groups);
     const efforts = modelInfo?.reasoning?.efforts ?? [];
-    const defaultEffortId = modelInfo?.reasoning?.defaultEffort;
-    const defaultEffortName = defaultEffortId
-      ? efforts.find((e) => e.id === defaultEffortId)?.name || defaultEffortId
-      : '';
 
     // Check if the currently saved selection is missing from catalog (e.g. removed provider/model).
     const isOrphan = Boolean(value && selectedKey && !modelInfo);
@@ -51,13 +47,9 @@ export function createModelPickerComponent(React) {
       }
       const pair = decodeKey(nextRaw);
       if (!pair) return;
-      const nextInfo = getModelInfo(pair, groups);
-      const defaultEffort = nextInfo?.reasoning?.defaultEffort;
-      onChange({
-        provider: pair.provider,
-        model: pair.model,
-        ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
-      });
+      // Leave reasoningEffort unset: "默认思考强度" is resolved at call time from the model's
+      // current default (incl. per-model overrides), never frozen into the saved selection.
+      onChange({ provider: pair.provider, model: pair.model });
     }
 
     function handleEffortChange(e) {
@@ -112,7 +104,7 @@ export function createModelPickerComponent(React) {
               'aria-label': '思考强度',
               onChange: handleEffortChange,
             },
-            h('option', { value: '' }, defaultEffortName ? `默认（${defaultEffortName}）` : '默认强度'),
+            h('option', { value: '' }, '默认思考强度'),
             efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
           )
         : null,
