@@ -4,7 +4,7 @@
  */
 
 export const CONFIG_VERSION = 1;
-export const UNSET_REASONING_EFFORT = '__unset__';
+const LEGACY_UNSET_REASONING_EFFORT = '__unset__';
 
 /**
  * Build a stable composite key for a provider/model pair.
@@ -145,7 +145,7 @@ export function normalizeConfig(raw) {
       if (typeof key !== 'string' || !key.includes('/')) continue;
       const trimmedKey = key.trim();
       const trimmedEffort = typeof effort === 'string' ? effort.trim() : '';
-      if (!trimmedKey || !trimmedEffort) continue;
+      if (!trimmedKey || !trimmedEffort || trimmedEffort === LEGACY_UNSET_REASONING_EFFORT) continue;
       base.modelReasoningDefaults[trimmedKey] = trimmedEffort;
     }
   }

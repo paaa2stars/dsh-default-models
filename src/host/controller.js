@@ -15,7 +15,6 @@ import {
   normalizePathKey,
   normalizeSelection,
   sameSelection,
-  UNSET_REASONING_EFFORT,
 } from '../shared/schema.js';
 import { resolveCandidates } from '../shared/resolver.js';
 import {
@@ -542,14 +541,6 @@ export class DefaultModelsController {
     const cfg = this.store.getSnapshot();
     const override = cfg.modelReasoningDefaults?.[key];
     if (!override) return info;
-
-    if (override === UNSET_REASONING_EFFORT) {
-      const { defaultEffort: _ignored, ...restReasoning } = info.reasoning;
-      return {
-        ...info,
-        reasoning: restReasoning,
-      };
-    }
 
     const supported = info.reasoning.efforts.some((e) => e?.id === override);
     if (!supported) {

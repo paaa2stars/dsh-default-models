@@ -205,7 +205,7 @@ export function createApiHandler(controller, store) {
           if (!draft.modelReasoningDefaults || typeof draft.modelReasoningDefaults !== 'object') {
             draft.modelReasoningDefaults = {};
           }
-          if (!effort) {
+          if (!effort || effort === '__unset__') {
             delete draft.modelReasoningDefaults[key];
           } else {
             draft.modelReasoningDefaults[key] = effort;

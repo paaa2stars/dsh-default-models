@@ -5,7 +5,6 @@
  */
 
 const API_BASE = 'dsh-default-models/api';
-export const UNSET_REASONING_EFFORT = '__unset__';
 
 export function makeClientModelKey(provider, model) {
   const p = typeof provider === 'string' ? provider.trim() : '';

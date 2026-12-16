@@ -4,7 +4,7 @@
  * rounded cards, generous 16px row padding with 0.5px hairline dividers, and soft pill controls.
  */
 
-import { describeInheritLabels, getPinnedGlobal, makeClientModelKey, UNSET_REASONING_EFFORT } from './api.js';
+import { describeInheritLabels, getPinnedGlobal, makeClientModelKey } from './api.js';
 
 export function createSettingsPanelComponent(React, store, ModelPicker) {
   const h = React.createElement;
@@ -115,7 +115,8 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
       reasoningGroups.push({ id: group.id, name: group.name || group.id, models });
       for (const m of models) {
         const key = makeClientModelKey(group.id, m.id);
-        if (reasoningDefaults[key]) {
+        const saved = reasoningDefaults[key];
+        if (saved && saved !== '__unset__') {
           customizedReasoningEntries.push({
             providerId: group.id,
             providerName: group.name || group.id,
@@ -463,7 +464,8 @@ function renderReasoningModelRow({
   store,
 }) {
   const key = makeClientModelKey(providerId, model.id);
-  const override = reasoningDefaults[key] || '';
+  const rawOverride = reasoningDefaults[key] || '';
+  const override = rawOverride === '__unset__' ? '' : rawOverride;
   const efforts = model.reasoning?.efforts || [];
   const rowBusy = savingKey === `reasoning:${key}`;
 
@@ -477,7 +479,7 @@ function renderReasoningModelRow({
     ? adapterEffortObj?.name || rawAdapterDefault
     : '未指定';
   const isOrphanOverride = Boolean(
-    override && override !== UNSET_REASONING_EFFORT && !efforts.some((e) => e.id === override),
+    override && !efforts.some((e) => e.id === override),
   );
   const modelName = model.name || model.id;
 
@@ -515,9 +517,6 @@ function renderReasoningModelRow({
           ? h('option', { value: override }, `${override}（已不可用）`)
           : null,
         efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
-        rawAdapterDefault || override === UNSET_REASONING_EFFORT
-          ? h('option', { value: UNSET_REASONING_EFFORT }, '不指定（由供应商决定）')
-          : null,
       ),
       override
         ? h(

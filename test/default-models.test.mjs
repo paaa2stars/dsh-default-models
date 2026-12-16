@@ -11,7 +11,6 @@ import {
   normalizeConfig,
   normalizeSelection,
   sameSelection,
-  UNSET_REASONING_EFFORT,
 } from '../src/shared/schema.js';
 import { matchWorkspaceOverride, resolveCandidates, resolvePrimary } from '../src/shared/resolver.js';
 import { DefaultModelsStore } from '../src/host/store.js';
@@ -587,6 +586,20 @@ test('HTTP API handler supports full CRUD and resolution preview', async () => {
     assert.equal(rMr2.status, 200);
     assert.equal(rMr2.json.config.modelReasoningDefaults['magpie/zcode/GLM-5.4'], undefined);
 
+    // Legacy '__unset__' payload clears override rather than persisting a dead value
+    await invokeHandler(handler, 'POST', '/model-reasoning', {
+      provider: 'magpie',
+      model: 'zcode/GLM-5.4',
+      effort: 'high',
+    });
+    const rMrLegacy = await invokeHandler(handler, 'POST', '/model-reasoning', {
+      provider: 'magpie',
+      model: 'zcode/GLM-5.4',
+      effort: '__unset__',
+    });
+    assert.equal(rMrLegacy.status, 200);
+    assert.equal(rMrLegacy.json.config.modelReasoningDefaults['magpie/zcode/GLM-5.4'], undefined);
+
     // Invalid payload -> 400
     const r7 = await invokeHandler(handler, 'POST', '/workspace', { workspaceId: '' });
     assert.equal(r7.status, 400);
@@ -602,10 +615,14 @@ test('controller overrides per-model reasoning.defaultEffort via llm.normalizeMo
     await store.update((d) => {
       d.modelReasoningDefaults = {
         [makeModelKey('magpie', 'zcode/GLM-5.4')]: 'high',
-        [makeModelKey('antigravity', 'gemini-4-neon')]: UNSET_REASONING_EFFORT,
+        [makeModelKey('antigravity', 'gemini-4-neon')]: '__unset__',
         [makeModelKey('magpie', 'kimi/k3.1-pro')]: 'nonexistent-level',
       };
     });
+    assert.equal(
+      store.getSnapshot().modelReasoningDefaults[makeModelKey('antigravity', 'gemini-4-neon')],
+      undefined,
+    );
 
     const ctx = createMockContext();
     const llm = ctx.get('llm');
@@ -633,7 +650,7 @@ test('controller overrides per-model reasoning.defaultEffort via llm.normalizeMo
     assert.equal(zcodeInfo.reasoning.defaultEffort, 'high');
     assert.equal(controller.getAdapterDefaultEfforts()['magpie/zcode/GLM-5.4'], null);
 
-    // 2. Model with adapter default 'high' can be explicitly cleared via UNSET_REASONING_EFFORT
+    // 2. Legacy '__unset__' entry is normalized away, preserving the adapter's default
     const geminiInfo = llm.normalizeModelInfo(
       { provider: { id: 'antigravity' } },
       'gemini-4-neon',
@@ -648,7 +665,7 @@ test('controller overrides per-model reasoning.defaultEffort via llm.normalizeMo
         },
       },
     );
-    assert.equal(geminiInfo.reasoning.defaultEffort, undefined);
+    assert.equal(geminiInfo.reasoning.defaultEffort, 'high');
     assert.equal(controller.getAdapterDefaultEfforts()['antigravity/gemini-4-neon'], 'high');
 
     // 3. Unsupported effort override is ignored gracefully (keeps adapter default)
@@ -810,6 +827,7 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   assert.ok(!clientCode.includes('已单独指定'), 'client copy should use 已自定义 consistently');
   // The row's picker already shows the chosen model, so a 「已自定义」 badge is pure repetition.
   assert.ok(!clientCode.includes("'已自定义')"), 'client should not render a redundant 已自定义 badge');
+  assert.ok(!clientCode.includes('不指定（由供应商决定）'), 'client should not offer the redundant 不指定 option');
 });
 
 test('describeInheritLabels reflects fallback chain consistently', () => {
