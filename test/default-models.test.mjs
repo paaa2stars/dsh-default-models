@@ -18,6 +18,7 @@ import { extractScheduleIdsFromMessage, findTasksForSession } from '../src/host/
 import { DefaultModelsController } from '../src/host/controller.js';
 import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
 import { describeInheritLabels } from '../src/client/api.js';
+import { createSchedulePortalComponent } from '../src/client/schedule-portal.js';
 
 // --- Helpers for mocking Cordis host context & HTTP req/res ---
 
@@ -914,4 +915,307 @@ test('describeInheritLabels reflects fallback chain consistently', () => {
   assert.equal(pinned.workspace, '跟随全局默认：V4 (DeepSeek) · 高');
   assert.equal(pinned.scheduleDefault, '跟随工作区 / 全局默认');
   assert.equal(pinned.scheduleTask, '跟随定时任务默认：Chat (DeepSeek)');
+});
+
+// --- Schedule page Portal (schedule-portal.js) ---
+
+/**
+ * Minimal element for the Portal's DOM needs: class-substring selectors, testid lookup,
+ * `closest`, and a React-fiber key so `inspectTaskFromFiber` can find the task.
+ */
+class FakeEl {
+  constructor(tagName, { className = '', attrs = {}, fiberProps = null } = {}) {
+    this.tagName = tagName.toUpperCase();
+    this.className = className;
+    this.attrs = attrs;
+    this.children = [];
+    this.parentNode = null;
+    this.isConnected = true;
+    this.style = {};
+    if (fiberProps) this.__reactFiber$fake = { memoizedProps: fiberProps, return: null };
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = value;
+  }
+  getAttribute(name) {
+    return this.attrs[name] ?? null;
+  }
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+    this.isConnected = false;
+  }
+  *walk() {
+    yield this;
+    for (const c of this.children) yield* c.walk();
+  }
+  matches(selector) {
+    // Supports exactly the selectors schedule-portal.js uses.
+    let m = selector.match(/^\[data-testid="([^"]+)"\]$/);
+    if (m) return this.attrs['data-testid'] === m[1];
+    m = selector.match(/^\[data-dsh-dm-mount="([^"]+)"\]$/);
+    if (m) return this.attrs['data-dsh-dm-mount'] === m[1];
+    m = selector.match(/^([a-z]+)?\[class\*="([^"]+)"\]$/i);
+    if (m) {
+      const tagOk = !m[1] || this.tagName === m[1].toUpperCase();
+      return tagOk && this.className.includes(m[2]);
+    }
+    return false;
+  }
+  querySelectorAll(selector) {
+    return [...this.walk()].filter((el) => el !== this || true).filter((el) => el.matches(selector));
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+}
+
+/** Tiny hook runner for the React API surface `SchedulePortalHost` uses. */
+function createFakeReact() {
+  let hooks = [];
+  let cursor = 0;
+  let pendingEffects = [];
+  const h = (type, props, ...children) => ({ type, props: { ...(props || {}), children } });
+  h.Fragment = Symbol('Fragment');
+  const React = {
+    createElement: h,
+    Fragment: h.Fragment,
+    __reset() {
+      hooks = [];
+    },
+    __runEffectCleanup() {
+      for (const e of hooks) if (e?.cleanup) e.cleanup();
+    },
+    __render(Component) {
+      cursor = 0;
+      pendingEffects = [];
+      const out = Component();
+      // Effects run after the render commits.
+      for (const fn of pendingEffects) fn();
+      return out;
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      return getSnapshot();
+    },
+    useState(init) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = { value: typeof init === 'function' ? init() : init };
+      return [
+        hooks[i].value,
+        (next) => {
+          hooks[i].value = typeof next === 'function' ? next(hooks[i].value) : next;
+        },
+      ];
+    },
+    useRef(init) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = { current: init };
+      return hooks[i];
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      const prev = hooks[i];
+      const changed = !prev || !deps || deps.some((d, k) => !Object.is(d, prev.deps?.[k]));
+      if (changed) {
+        if (prev?.cleanup) prev.cleanup();
+        hooks[i] = { deps, cleanup: undefined };
+        pendingEffects.push(() => {
+          hooks[i].cleanup = fn();
+        });
+      }
+    },
+  };
+  return React;
+}
+
+test('schedule portal mounts a 运行模型 picker in the right-Sidebar task tab (no task-manager-page)', () => {
+  const React = createFakeReact();
+  const ReactDOM = { createPortal: (children, container, key) => ({ children, container, key }) };
+
+  let state = {
+    status: 'ready',
+    savingKey: null,
+    schedules: [{ id: 'task-side', title: 'Sidebar Job', cwd: '/p' }],
+    catalog: { groups: [{ id: 'p', name: 'P', models: [{ id: 'm1', name: 'M1' }] }] },
+    hostDefault: null,
+    config: {
+      globalDefault: { enabled: false, selection: null },
+      scheduleDefault: { selection: null },
+      workspaces: {},
+      schedules: {},
+      modelReasoningDefaults: {},
+    },
+  };
+  const setCalls = [];
+  const store = {
+    subscribe: () => () => {},
+    getSnapshot: () => state,
+    load: async () => {},
+    setScheduleDefault: async (sel) => setCalls.push(['default', sel]),
+    setScheduleTaskDefault: async (id, sel) => setCalls.push([id, sel]),
+  };
+  const ModelPicker = () => null;
+
+  // The right-Sidebar task tab: a TaskDetail editor with NO `[data-testid="task-manager-page"]` ancestor.
+  const tabBody = new FakeEl('div', { className: 'CDG4uW_tabBody' });
+  const editor = new FakeEl('fieldset', {
+    className: 'CDG4uW_taskEditor',
+    fiberProps: { task: { id: 'task-side', title: 'Sidebar Job' }, hostActions: {}, loadHistory() {}, onDelete() {} },
+  });
+  tabBody.appendChild(editor);
+  const body = new FakeEl('body');
+  body.appendChild(tabBody);
+
+  const prevDoc = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevRAF = globalThis.requestAnimationFrame;
+  globalThis.document = {
+    body,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    createElement: (tag) => new FakeEl(tag),
+  };
+  globalThis.MutationObserver = class {
+    constructor() {}
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = { requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {} };
+  globalThis.requestAnimationFrame = (fn) => fn();
+
+  try {
+    const SchedulePortalHost = createSchedulePortalComponent(React, ReactDOM, store, ModelPicker);
+    let tree = React.__render(SchedulePortalHost);
+    // The MutationObserver effect has run `scan()` synchronously (rAF stub is sync) and queued
+    // a state update; render again to commit the discovered mounts.
+    tree = React.__render(SchedulePortalHost);
+
+    const editorPortals = tree.props.children.filter((p) => p?.container?.getAttribute?.('data-dsh-dm-mount') === 'schedule-editor');
+    assert.equal(editorPortals.length, 1, 'the Sidebar tab editor should get a 运行模型 picker');
+    assert.equal(editorPortals[0].container.parentNode, editor, 'picker is portaled into that editor fieldset');
+    // No page header picker without the main page.
+    assert.equal(tree.props.children.filter((p) => p?.container?.getAttribute?.('data-dsh-dm-mount') === 'schedule-header').length, 0);
+    // Bound to the Sidebar task, and saving targets that task id.
+    const picker = editorPortals[0].children.props.children.find((c) => c?.type === ModelPicker);
+    assert.ok(picker, 'editor portal renders a ModelPicker');
+    picker.props.onChange({ provider: 'p', model: 'm1' });
+    assert.deepEqual(setCalls, [['task-side', { provider: 'p', model: 'm1' }]]);
+
+    React.__runEffectCleanup();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWindow;
+    globalThis.requestAnimationFrame = prevRAF;
+    delete globalThis.MutationObserver;
+  }
+});
+
+test('schedule portal keeps the page header, and gives the page and Sidebar tab separate pickers when both are open', () => {
+  const React = createFakeReact();
+  const ReactDOM = { createPortal: (children, container, key) => ({ children, container, key }) };
+  const state = {
+    status: 'ready',
+    savingKey: null,
+    schedules: [
+      { id: 'task-page', title: 'Page Job', cwd: '/p' },
+      { id: 'task-side', title: 'Sidebar Job', cwd: '/p' },
+    ],
+    catalog: { groups: [{ id: 'p', name: 'P', models: [{ id: 'm1', name: 'M1' }] }] },
+    hostDefault: null,
+    config: {
+      globalDefault: { enabled: false, selection: null },
+      scheduleDefault: { selection: null },
+      workspaces: {},
+      schedules: {},
+      modelReasoningDefaults: {},
+    },
+  };
+  const setCalls = [];
+  const store = {
+    subscribe: () => () => {},
+    getSnapshot: () => state,
+    load: async () => {},
+    setScheduleDefault: async (sel) => setCalls.push(['default', sel]),
+    setScheduleTaskDefault: async (id, sel) => setCalls.push([id, sel]),
+  };
+  const ModelPicker = () => null;
+
+  // Main page: heading + its detail column, with a task selected in the list.
+  const page = new FakeEl('section', { attrs: { 'data-testid': 'task-manager-page' } });
+  const heading = new FakeEl('div', { className: 'CDG4uW_pageHeading' });
+  const row = new FakeEl('button', { className: 'CDG4uW_selectedRow' });
+  row.appendChild(new FakeEl('span', { className: 'CDG4uW_rowTitle' }));
+  const pageEditor = new FakeEl('fieldset', {
+    className: 'CDG4uW_taskEditor',
+    fiberProps: { task: { id: 'task-page', title: 'Page Job' }, hostActions: {}, onDelete() {} },
+  });
+  page.appendChild(heading);
+  page.appendChild(row);
+  page.appendChild(pageEditor);
+  // Right-Sidebar tab for a different task, open at the same time.
+  const tabBody = new FakeEl('div', { className: 'CDG4uW_tabBody' });
+  const sideEditor = new FakeEl('fieldset', {
+    className: 'CDG4uW_taskEditor',
+    fiberProps: { task: { id: 'task-side', title: 'Sidebar Job' }, hostActions: {}, onDelete() {} },
+  });
+  tabBody.appendChild(sideEditor);
+  const body = new FakeEl('body');
+  body.appendChild(page);
+  body.appendChild(tabBody);
+
+  const prevDoc = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevRAF = globalThis.requestAnimationFrame;
+  globalThis.document = {
+    body,
+    querySelector: (s) => body.querySelector(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    createElement: (tag) => new FakeEl(tag),
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = { requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {} };
+
+  try {
+    const SchedulePortalHost = createSchedulePortalComponent(React, ReactDOM, store, ModelPicker);
+    React.__render(SchedulePortalHost);
+    const tree = React.__render(SchedulePortalHost);
+    const mount = (name) => tree.props.children.filter((p) => p?.container?.getAttribute?.('data-dsh-dm-mount') === name);
+
+    assert.equal(mount('schedule-header').length, 1, 'page header still gets the schedule-wide picker');
+    const editors = mount('schedule-editor');
+    assert.equal(editors.length, 2, 'one picker per open editor (page + Sidebar tab)');
+    assert.deepEqual(editors.map((p) => p.container.parentNode), [pageEditor, sideEditor]);
+    assert.equal(new Set(editors.map((p) => p.key)).size, 2, 'the two portals carry distinct React keys');
+
+    // Changing one editor saves only its own task.
+    const pickerOf = (portal) => portal.children.props.children.find((c) => c?.type === ModelPicker);
+    pickerOf(editors[1]).props.onChange({ provider: 'p', model: 'm1' });
+    assert.deepEqual(setCalls, [['task-side', { provider: 'p', model: 'm1' }]]);
+
+    React.__runEffectCleanup();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWindow;
+    globalThis.requestAnimationFrame = prevRAF;
+    delete globalThis.MutationObserver;
+  }
 });
