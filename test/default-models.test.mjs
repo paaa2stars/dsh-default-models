@@ -745,6 +745,34 @@ test('controller overrides per-model reasoning.defaultEffort via llm.normalizeMo
   }
 });
 
+test('package metadata is ready for npm and DSH plugin manager display', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.name, 'dsh-default-models');
+  assert.equal(pkg.repository.url, 'git+https://github.com/paaa2stars/dsh-default-models.git');
+  assert.equal(pkg.publishConfig.access, 'public');
+  assert.equal(pkg.scripts.prepack, 'node scripts/build.mjs');
+  assert.equal(pkg.exports['./icon'], './icon.svg');
+  assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
+  assert.ok(pkg.files.includes('icon.svg'));
+  assert.ok(pkg.files.includes('locale/'));
+
+  const en = JSON.parse(readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'));
+  const zh = JSON.parse(readFileSync(new URL('../locale/zh.json', import.meta.url), 'utf8'));
+  assert.equal(en.meta.title, 'Default models');
+  assert.equal(zh.meta.title, '默认模型');
+  assert.ok(en.meta.description.length > 80);
+  assert.ok(zh.meta.description.length > 80);
+  // Locale copy must use the same terms as the UI it describes.
+  assert.ok(!zh.meta.description.includes('推理强度'), 'locale copy should say 思考强度');
+  assert.ok(!zh.meta.description.includes('服务商'), 'locale copy should say 供应商');
+
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
+  assert.ok(patch.includes('name: dsh-default-models'));
+  const icon = readFileSync(new URL('../icon.svg', import.meta.url), 'utf8');
+  assert.ok(icon.includes('width="36" height="36" viewBox="0 0 36 36"'));
+  assert.ok(!/<(style|script|text|image|foreignObject)\b/.test(icon), 'icon must be self-contained geometry');
+});
+
 test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
   const clientCode = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
   let registered = null;

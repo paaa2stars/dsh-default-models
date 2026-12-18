@@ -1,0 +1,7 @@
+url: https://github.com/paaa2stars/dsh-default-models
+name: paaa2stars/dsh-default-models
+category: model
+description:
+  en: 'Layered default model routing for DeepSeek Harness: pin the global default, set per-workspace and per-schedule defaults, and per-model default reasoning effort, with a settings page and workspace menu.'
+  zh: '为 DeepSeek Harness 提供分层默认模型路由：固定全局默认、按工作区和定时任务设置默认模型、为每个模型设置默认思考强度，附带设置页与工作区菜单。'
+icon: https://raw.githubusercontent.com/paaa2stars/dsh-default-models/main/assets/icon-180.png

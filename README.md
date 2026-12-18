@@ -1,6 +1,14 @@
 # dsh-default-models
 
-面向 **DeepSeek Harness (DSH >= 0.3.0-rc.1)** 的精细化默认模型插件，支持按层级独立配置默认模型与思考强度：
+面向 **DeepSeek Harness（DSH >= 0.3.0-rc.1）** 的精细化默认模型插件，按层级独立配置默认模型与思考强度。
+
+**English:** Default models adds layered default model routing to DeepSeek Harness: pin the global default, set per-workspace and per-schedule defaults, and give each model its own default reasoning effort. The more specific rule wins, and an unavailable model falls back to the next level instead of blocking a session. Configure it under **Settings → 默认模型 (Default models)**, in a workspace's context menu, or on the Automations page.
+
+- npm 包：`dsh-default-models`
+- 许可证：[MIT](LICENSE)
+- 问题反馈：[GitHub Issues](https://github.com/paaa2stars/dsh-default-models/issues)
+
+## 功能
 
 - **固定全局默认模型**：在「设置 → 默认模型」中为全局默认模型选择一个具体模型即可固定它，之后在会话中临时切换模型不会再改写全局默认；选择「跟随最近使用」则恢复 DSH 原生行为。
 - **每个工作区的默认模型**：在侧栏工作区的 `…` / 右键菜单（或「设置 → 默认模型」）中指定，新会话与尚未开始对话的空白会话自动套用。
@@ -17,7 +25,19 @@
 - 若某个高优先级配置的模型已被删除或当前不可用，会自动告警并顺延回退至下一层级，不会阻塞会话或定时任务启动。
 - 对于已有历史对话的普通会话，不会覆盖该会话已选定的模型；对于复用已有会话的定时任务，仅在配置了单个任务模型或定时任务默认模型时切换。
 
-## 一键安装
+## 安装
+
+### 从 npm 安装（推荐）
+
+在 DSH 插件管理器中搜索「默认模型」，或运行：
+
+```bash
+dsh plugin --profile desktop add dsh-default-models
+```
+
+如果使用其他 profile，将 `desktop` 替换为对应名称。安装完成后重启 DeepSeek Harness，在「设置 → 默认模型」中配置。
+
+### 从源码安装
 
 无需手工修改 DSH 配置，也不含任何本机绝对路径，克隆后直接运行：
 
@@ -37,13 +57,33 @@ bash scripts/install.sh --dry-run
 
 安装完成后重启 DeepSeek Harness 即可生效。
 
-## 卸载
+## 数据与卸载
+
+### 本地读取与写入
+
+- 所有规则以原子写入保存在 `$DSH_HOME/storages/default-models.json`（默认 `~/.dsh/storages/default-models.json`），文件权限为仅当前用户可读写。
+- 插件通过 DSH 内置服务读取模型目录、工作区和定时任务状态，不读取其他文件。
+- 插件不读取也不保存 API Key、Token 或 Cookie。
+
+### 网络访问
+
+插件不连接任何第三方网络服务，也没有分析统计或远程日志上报。界面的 HTTP 请求仅访问当前 DSH 页面同源的插件 API。
+
+### 卸载
+
+```bash
+dsh plugin --profile desktop remove dsh-default-models
+```
+
+源码安装也可以使用仓库脚本：
 
 ```bash
 bash scripts/uninstall.sh
 # 若需一并删除配置文件（~/.dsh/storages/default-models.json）
 bash scripts/uninstall.sh --purge-config
 ```
+
+普通卸载保留 `$DSH_HOME/storages/default-models.json`，重新安装后规则继续生效。停用插件会停止默认模型路由并移除界面，但保留已保存的规则。
 
 ## 开发与测试
 
@@ -53,8 +93,13 @@ bash scripts/uninstall.sh --purge-config
 npm run build
 npm test
 npm run check
+npm pack --dry-run
 ```
 
-## 配置落盘位置
+`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`prepack` 会在 `npm pack` 和 `npm publish` 前自动构建，保证发布包中的 `lib/` 与源码一致。
 
-所有规则以原子写入保存在 `$DSH_HOME/storages/default-models.json`（默认 `~/.dsh/storages/default-models.json`）。
+## 文档
+
+- [更新日志](CHANGELOG.md)
+- [安全说明](SECURITY.md)
+- [发布与收录步骤](docs/PUBLISHING.md)
