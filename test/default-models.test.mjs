@@ -279,6 +279,56 @@ test('priority resolution chain: schedule-task > schedule-default > workspace (l
   assert.equal(m.id, 'ws-root');
 });
 
+test('a workspace without its own rule follows the global default instead of inheriting the rule above it', () => {
+  const cfg = normalizeConfig({
+    globalDefault: { enabled: true, selection: { provider: 'p', model: 'global-m' } },
+    workspaces: {
+      'ws-home': { path: '/users/me', selection: { provider: 'p', model: 'home-m' } },
+      'ws-app': { path: '/users/me/repos/app', selection: { provider: 'p', model: 'app-m' } },
+      // A rule outlives its registration, or meets the same directory registered under a new id.
+      'ws-old-site': { path: '/users/me/repos/site', selection: { provider: 'p', model: 'site-m' } },
+    },
+  });
+  const registeredWorkspaces = [
+    { id: 'ws-home', path: '/users/me' },
+    { id: 'ws-app', path: '/users/me/repos/app' },
+    { id: 'ws-web', path: '/users/me/repos/web' },
+    { id: 'ws-site', path: '/users/me/repos/site' },
+  ];
+  const chain = (context) =>
+    resolveCandidates(cfg, { registeredWorkspaces, ...context }).map((c) =>
+      c.key ? `${c.source}:${c.key}` : c.source,
+    );
+
+  // 1. The workspace itself has no rule: the global default applies, never the rule above it.
+  assert.deepEqual(chain({ workspace: { id: 'ws-web', path: '/users/me/repos/web' }, cwd: '/users/me/repos/web' }), ['global']);
+  assert.equal(
+    matchWorkspaceOverride(cfg.workspaces, { workspace: { id: 'ws-web', path: '/users/me/repos/web' } }),
+    null,
+  );
+
+  // 2. So does a session in one of its subdirectories.
+  assert.deepEqual(chain({ cwd: '/users/me/repos/web/packages/api' }), ['global']);
+
+  // 3. A customized workspace keeps its own rule, for the directory and for subdirectories.
+  assert.deepEqual(
+    chain({ workspace: { id: 'ws-app', path: '/users/me/repos/app' }, cwd: '/users/me/repos/app' }),
+    ['workspace:ws-app', 'global'],
+  );
+  assert.deepEqual(chain({ cwd: '/users/me/repos/app/packages/web' }), ['workspace:ws-app', 'global']);
+
+  // 4. The same directory under a new id keeps the rule saved for that path.
+  assert.deepEqual(
+    chain({ workspace: { id: 'ws-site', path: '/users/me/repos/site' }, cwd: '/users/me/repos/site' }),
+    ['workspace:ws-old-site', 'global'],
+  );
+  assert.deepEqual(chain({ cwd: '/users/me/repos/site/deep' }), ['workspace:ws-old-site', 'global']);
+
+  // 5. A directory that is not a workspace itself still follows the closest registered one above it.
+  assert.deepEqual(chain({ cwd: '/users/me/Downloads' }), ['workspace:ws-home', 'global']);
+  assert.deepEqual(chain({ cwd: '/opt/elsewhere' }), ['global']);
+});
+
 test('schedule message framing parser handles single and batch reminders', () => {
   const single = {
     source: { kind: 'schedule' },
@@ -493,6 +543,102 @@ test('controller falls back gracefully when top candidate model is unavailable',
     const agent = createMockAgent({ id: 'sess-fb', cwd: '/proj/alpha' });
     await ctx.emitSerial('agent/created', { agent, source: 'create' });
     assert.deepEqual(agent.model.current(), { provider: 'magpie', model: 'zcode/GLM-5.4' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('controller: an uncustomized workspace follows the global default, not the rule of a workspace above it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-ws-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    const globalModel = { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' };
+    const homeModel = { provider: 'magpie', model: 'kimi/k3.1-pro' };
+    await store.update((d) => {
+      d.globalDefault = { enabled: true, selection: { ...globalModel } };
+      d.workspaces['ws-home'] = { path: '/users/me', title: 'home', selection: { ...homeModel } };
+    });
+
+    const ctx = createMockContext({
+      workspaces: [
+        { id: 'ws-home', path: '/users/me', title: 'home' },
+        { id: 'ws-web', path: '/users/me/repos/web', title: 'web' },
+      ],
+    });
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+
+    // 1. A new session in the uncustomized workspace gets the global default.
+    const webAgent = createMockAgent({ id: 'sess-web', cwd: '/users/me/repos/web' });
+    await ctx.emitSerial('agent/created', { agent: webAgent, source: 'create' });
+    assert.deepEqual(webAgent.model.current(), globalModel);
+
+    // 2. So does a new session in a subdirectory of that workspace.
+    const nestedAgent = createMockAgent({ id: 'sess-nested', cwd: '/users/me/repos/web/packages/api' });
+    await ctx.emitSerial('agent/created', { agent: nestedAgent, source: 'create' });
+    assert.deepEqual(nestedAgent.model.current(), globalModel);
+
+    // 3. A directory that is not a workspace itself follows the closest one above it.
+    const downloadsAgent = createMockAgent({ id: 'sess-downloads', cwd: '/users/me/Downloads' });
+    await ctx.emitSerial('agent/created', { agent: downloadsAgent, source: 'create' });
+    assert.deepEqual(downloadsAgent.model.current(), homeModel);
+
+    // 4. Re-resolving the upper workspace's rule leaves the other workspace's blank sessions untouched.
+    const homeAgent = createMockAgent({ id: 'sess-home', cwd: '/users/me' });
+    await ctx.emitSerial('agent/created', { agent: homeAgent, source: 'create' });
+    assert.deepEqual(homeAgent.model.current(), homeModel);
+    homeAgent._selectCalls.length = 0;
+    webAgent._selectCalls.length = 0;
+    nestedAgent._selectCalls.length = 0;
+    await controller.refreshBlankLiveSessions('ws-home');
+    assert.equal(homeAgent._selectCalls.length, 1);
+    assert.equal(webAgent._selectCalls.length, 0);
+    assert.equal(nestedAgent._selectCalls.length, 0);
+
+    // 5. The synchronous schedule path resolves the workspace the same way.
+    const scheduleAgent = createMockAgent({ id: 'sess-sched-web', cwd: '/users/me/repos/web' });
+    ctx.emitSync('agent/inbox/inserted', {
+      agent: scheduleAgent,
+      message: {
+        source: { kind: 'schedule' },
+        content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nschedule_id_json: "sched-none"' }],
+      },
+    });
+    assert.deepEqual(scheduleAgent.model.current(), globalModel);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolution preview resolves a workspace the way live sessions do', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-preview-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    await store.update((d) => {
+      d.globalDefault = { enabled: true, selection: { provider: 'antigravity', model: 'gemini-4-neon' } };
+      d.workspaces['ws-home'] = { path: '/users/me', selection: { provider: 'magpie', model: 'kimi/k3.1-pro' } };
+    });
+    const ctx = createMockContext({
+      workspaces: [
+        { id: 'ws-home', path: '/users/me', title: 'home' },
+        { id: 'ws-web', path: '/users/me/repos/web', title: 'web' },
+      ],
+    });
+    const handler = createApiHandler(new DefaultModelsController(ctx, store), store);
+
+    const own = await invokeHandler(handler, 'POST', '/resolve', {
+      workspaceId: 'ws-web',
+      cwd: '/users/me/repos/web',
+    });
+    assert.equal(own.status, 200);
+    assert.equal(own.json.primary.source, 'global');
+
+    const nested = await invokeHandler(handler, 'POST', '/resolve', { cwd: '/users/me/repos/web/src' });
+    assert.equal(nested.json.primary.source, 'global');
+
+    const unregistered = await invokeHandler(handler, 'POST', '/resolve', { cwd: '/users/me/Downloads' });
+    assert.equal(unregistered.json.primary.source, 'workspace');
+    assert.equal(unregistered.json.primary.key, 'ws-home');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

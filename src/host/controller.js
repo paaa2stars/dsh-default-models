@@ -4,6 +4,8 @@
  * Responsibilities:
  *   1. Pin/lock global `agentDefaultModel` so ad-hoc session switches do not overwrite it.
  *   2. Apply workspace/global default model on `agent/created` for fresh blank sessions.
+ *      A session belongs to exactly one workspace (the one owning its directory, else the
+ *      closest registered one above it) and never inherits a workspace rule from above.
  *   3. Apply schedule task / schedule default model on `schedule/resolve-agent` and
  *      `agent/inbox/inserted` (when `message.source.kind === 'schedule'`).
  *   4. Keep live untouched blank sessions synced when workspace/global defaults change.
@@ -24,6 +26,15 @@ import {
 } from './schedule-match.js';
 
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+
+/**
+ * How a session directory relates to the registered workspaces.
+ * @typedef {{
+ *   registeredWorkspaces: Array<{ id: string, path: string }>,
+ *   workspace?: { id: string, path: string },
+ *   nearest?: { id: string, path: string },
+ * }} WorkspaceContext
+ */
 
 function unwrapCordisService(svc) {
   return svc && typeof svc === 'object' && svc[CORDIS_ORIGINAL] ? svc[CORDIS_ORIGINAL] : svc;
@@ -151,7 +162,7 @@ export class DefaultModelsController {
       if (!isBlank) return;
 
       const cwd = this.getAgentCwd(agent);
-      const workspaceId = await this.resolveWorkspaceIdByCwd(cwd);
+      const workspaceContext = await this.resolveWorkspaceContext(cwd);
       const scheduleTasks = await this.lookupScheduleTasksForSession(agent.id);
       const taskIds = scheduleTasks
         .map((t) => t?.record?.id ?? t?.id)
@@ -161,8 +172,8 @@ export class DefaultModelsController {
       await this.applyResolvedModel(agent, {
         isSchedule,
         taskIds,
-        workspaceId,
         cwd,
+        workspaceContext,
         allowFallbackOnNonBlank: false,
       });
     });
@@ -182,7 +193,7 @@ export class DefaultModelsController {
 
       this.liveAgents.set(agent.id, agent);
       const cwd = this.getAgentCwd(agent);
-      const workspaceId = await this.resolveWorkspaceIdByCwd(cwd);
+      const workspaceContext = await this.resolveWorkspaceContext(cwd);
       const scheduleTasks = await this.lookupScheduleTasksForSession(sessionId);
       const taskIds = scheduleTasks
         .map((t) => t?.record?.id ?? t?.id)
@@ -192,8 +203,8 @@ export class DefaultModelsController {
       await this.applyResolvedModel(agent, {
         isSchedule: true,
         taskIds,
-        workspaceId,
         cwd,
+        workspaceContext,
         // For reused existing sessions, only override if a schedule-specific rule is configured.
         requireScheduleRule: !isBlank,
       });
@@ -208,12 +219,12 @@ export class DefaultModelsController {
       const cwd = this.getAgentCwd(agent);
       const isBlank = this.isBlankSession(agent);
       const cfg = this.store.getSnapshot();
-      const workspaceId = this.resolveWorkspaceIdByCwdSync(cwd);
+      const workspaceContext = this.resolveWorkspaceContextSync(cwd);
       const candidates = resolveCandidates(cfg, {
         isSchedule: true,
         taskIds,
-        workspaceId,
         cwd,
+        ...workspaceContext,
       });
 
       const chosen = !isBlank
@@ -260,48 +271,62 @@ export class DefaultModelsController {
     return agent?.session?.header?.cwd ?? agent?.cwd ?? undefined;
   }
 
-  /** @param {string | undefined} cwd */
-  async resolveWorkspaceIdByCwd(cwd) {
-    if (!cwd) return undefined;
+  /**
+   * Describe how a session directory relates to the registered workspaces.
+   * `workspace` is the registered workspace whose directory is the session directory itself;
+   * `nearest` is the closest one at or above it. Both are absent when none matches.
+   * @param {string | undefined} cwd
+   * @returns {Promise<WorkspaceContext>}
+   */
+  async resolveWorkspaceContext(cwd) {
+    const registeredWorkspaces = this.listWorkspaces();
+    if (!cwd) return { registeredWorkspaces };
+
+    // The host compares realpath-normalized directories, so symlinks and letter case
+    // still bind a session to the workspace that owns its directory.
     const registry = this.ctx.get?.('workspaceRegistry');
     if (registry && typeof registry.resolveByPath === 'function') {
       try {
         const ws = await registry.resolveByPath(cwd);
-        if (ws?.id) return ws.id;
+        if (ws?.id) {
+          const own = { id: ws.id, path: ws.path };
+          return { registeredWorkspaces, workspace: own, nearest: own };
+        }
       } catch {
-        // Fall through to sync list scan.
+        // A missing directory rejects here; the registered list below still applies.
       }
     }
-    return this.resolveWorkspaceIdByCwdSync(cwd);
+    return this.resolveWorkspaceContextSync(cwd, registeredWorkspaces);
   }
 
-  /** @param {string | undefined} cwd */
-  resolveWorkspaceIdByCwdSync(cwd) {
-    if (!cwd) return undefined;
+  /**
+   * Synchronous variant used where the registry cannot be awaited.
+   * @param {string | undefined} cwd
+   * @param {Array<{ id: string, path: string }>} [registeredWorkspaces]
+   * @returns {WorkspaceContext}
+   */
+  resolveWorkspaceContextSync(cwd, registeredWorkspaces = this.listWorkspaces()) {
     const normalizedCwd = normalizePathKey(cwd);
-    if (!normalizedCwd) return undefined;
-    const registry = this.ctx.get?.('workspaceRegistry');
-    if (registry && typeof registry.list === 'function') {
-      try {
-        const list = registry.list();
-        let bestId;
-        let bestLen = -1;
-        for (const ws of list) {
-          const wsPath = normalizePathKey(ws?.path);
-          if (!wsPath) continue;
-          const exact = normalizedCwd === wsPath;
-          const child = wsPath === '/' ? normalizedCwd.startsWith('/') : normalizedCwd.startsWith(`${wsPath}/`);
-          if ((exact || child) && wsPath.length > bestLen) {
-            bestLen = wsPath.length;
-            bestId = ws.id;
-          }
-        }
-        return bestId;
-      } catch {
-        return undefined;
+    if (!normalizedCwd) return { registeredWorkspaces };
+
+    let nearest;
+    let nearestLen = -1;
+    for (const ws of registeredWorkspaces) {
+      const wsPath = normalizePathKey(ws?.path);
+      if (!wsPath) continue;
+      const exact = normalizedCwd === wsPath;
+      const child = wsPath === '/' ? normalizedCwd.startsWith('/') : normalizedCwd.startsWith(`${wsPath}/`);
+      if ((exact || child) && wsPath.length > nearestLen) {
+        nearestLen = wsPath.length;
+        nearest = { id: ws.id, path: ws.path };
       }
     }
-    return undefined;
+    if (!nearest) return { registeredWorkspaces };
+    return {
+      registeredWorkspaces,
+      workspace: nearestLen === normalizedCwd.length ? nearest : undefined,
+      nearest,
+    };
   }
 
   /** @param {string} sessionId */
@@ -339,8 +364,8 @@ export class DefaultModelsController {
     let candidates = resolveCandidates(cfg, {
       isSchedule: Boolean(opts.isSchedule),
       taskIds: opts.taskIds,
-      workspaceId: opts.workspaceId,
       cwd: opts.cwd,
+      ...opts.workspaceContext,
     });
 
     if (opts.requireScheduleRule) {
@@ -397,12 +422,13 @@ export class DefaultModelsController {
       if (!agent || agent.session?.header?.origin === 'subagent') continue;
       if (!this.hasNoCompletedOrStartedRequests(agent)) continue;
       const cwd = this.getAgentCwd(agent);
-      const wsId = await this.resolveWorkspaceIdByCwd(cwd);
-      if (targetWorkspaceId && wsId !== targetWorkspaceId) continue;
+      const workspaceContext = await this.resolveWorkspaceContext(cwd);
+      // A workspace rule change only concerns the sessions that belong to that workspace.
+      if (targetWorkspaceId && workspaceContext.nearest?.id !== targetWorkspaceId) continue;
       const applied = await this.applyResolvedModel(agent, {
         isSchedule: false,
-        workspaceId: wsId,
         cwd,
+        workspaceContext,
       });
       // If workspace override was cleared and global lock isn't enabled, fall back to host default.
       if (!applied) {

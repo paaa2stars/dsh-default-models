@@ -4,7 +4,7 @@
  * Priority chain:
  *   1. Schedule task override (`schedules[taskId]`)        [when kind === 'schedule']
  *   2. Schedule global default (`scheduleDefault`)         [when kind === 'schedule']
- *   3. Workspace default (`workspaces[id]` or path match)
+ *   3. Default of the one workspace the session directory belongs to (`workspaces[id]`)
  *   4. Pinned global default (`globalDefault` when enabled)
  *   5. Fallback: host's current `agentDefaultModel` (not managed here -> returns null)
  */
@@ -12,40 +12,65 @@
 import { normalizePathKey } from './schema.js';
 
 /**
- * Find the matching workspace override entry.
- * 1) Exact match by workspaceId.
- * 2) Exact or longest-prefix path match against stored workspace paths.
+ * Find the workspace rule that governs a session directory.
+ *
+ * A directory belongs to exactly one workspace and only that workspace's own rule applies.
+ * When the directory is a registered workspace itself (`target.workspace`), that workspace
+ * owns the session even without a rule, so a workspace above it never leaks in: the session
+ * follows the global default instead. Otherwise the owner is the most specific (longest)
+ * matching path among the registered workspaces and the directories holding a saved rule,
+ * which keeps a rule working after its workspace leaves the registry or returns under a new id.
  *
  * @param {Record<string, { path?: string, title?: string, selection: any }>} workspaces
- * @param {{ workspaceId?: string, cwd?: string }} target
+ * @param {{
+ *   cwd?: string,
+ *   workspace?: { id: string, path?: string } | null,
+ *   registeredWorkspaces?: Array<{ id: string, path?: string }>,
+ * }} target
  * @returns {{ id: string, entry: { path?: string, title?: string, selection: any } } | null}
  */
 export function matchWorkspaceOverride(workspaces, target = {}) {
   if (!workspaces || typeof workspaces !== 'object') return null;
 
-  if (target.workspaceId && workspaces[target.workspaceId]?.selection) {
-    return { id: target.workspaceId, entry: workspaces[target.workspaceId] };
-  }
+  /** The rule saved for one workspace, matched by id or by its directory. */
+  const ruleFor = (id, path) => {
+    if (workspaces[id]?.selection) return { id, entry: workspaces[id] };
+    // The same directory registered under a new id keeps the rule saved for that path.
+    const dir = normalizePathKey(path);
+    if (!dir) return null;
+    for (const [entryId, entry] of Object.entries(workspaces)) {
+      if (entry?.selection && normalizePathKey(entry.path) === dir) return { id: entryId, entry };
+    }
+    return null;
+  };
 
+  // 1) The directory is a registered workspace: only that workspace's own rule applies.
+  if (target.workspace?.id) return ruleFor(target.workspace.id, target.workspace.path);
+
+  // 2) Otherwise the owner is the most specific workspace or saved-rule directory above it.
   const cwd = normalizePathKey(target.cwd);
   if (!cwd) return null;
 
-  let best = null;
-  let bestLen = -1;
-
+  const owners = [];
+  for (const ws of Array.isArray(target.registeredWorkspaces) ? target.registeredWorkspaces : []) {
+    const wsPath = normalizePathKey(ws?.path);
+    if (ws?.id && wsPath) owners.push({ id: ws.id, path: wsPath });
+  }
   for (const [id, entry] of Object.entries(workspaces)) {
-    if (!entry?.selection || !entry.path) continue;
-    const wsPath = normalizePathKey(entry.path);
-    if (!wsPath) continue;
-    const exact = cwd === wsPath;
-    const child = wsPath === '/' ? cwd.startsWith('/') : cwd.startsWith(`${wsPath}/`);
-    if ((exact || child) && wsPath.length > bestLen) {
-      bestLen = wsPath.length;
-      best = { id, entry };
-    }
+    const wsPath = normalizePathKey(entry?.path);
+    if (wsPath && entry?.selection) owners.push({ id, path: wsPath });
   }
 
-  return best;
+  let owner = null;
+  for (const candidate of owners) {
+    const exact = cwd === candidate.path;
+    const child = candidate.path === '/' ? cwd.startsWith('/') : cwd.startsWith(`${candidate.path}/`);
+    if (!exact && !child) continue;
+    if (!owner || candidate.path.length > owner.path.length) owner = candidate;
+  }
+  if (!owner) return null;
+
+  return ruleFor(owner.id, owner.path);
 }
 
 /**
@@ -58,8 +83,9 @@ export function matchWorkspaceOverride(workspaces, target = {}) {
  *   isSchedule?: boolean,
  *   taskId?: string,
  *   taskIds?: string[],
- *   workspaceId?: string,
  *   cwd?: string,
+ *   workspace?: { id: string, path?: string } | null,
+ *   registeredWorkspaces?: Array<{ id: string, path?: string }>,
  * }} context
  * @returns {Array<{
  *   source: 'schedule-task' | 'schedule-default' | 'workspace' | 'global',
@@ -100,8 +126,9 @@ export function resolveCandidates(config, context = {}) {
   }
 
   const wsMatch = matchWorkspaceOverride(config.workspaces, {
-    workspaceId: context.workspaceId,
     cwd: context.cwd,
+    workspace: context.workspace,
+    registeredWorkspaces: context.registeredWorkspaces,
   });
   if (wsMatch?.entry?.selection) {
     candidates.push({

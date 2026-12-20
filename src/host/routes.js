@@ -225,11 +225,18 @@ export function createApiHandler(controller, store) {
       // POST /resolve — preview effective model resolution for a given context
       if (method === 'POST' && subpath === '/resolve') {
         const body = await readJsonBody(req);
+        const cwd = typeof body.cwd === 'string' ? body.cwd : undefined;
+        const workspaceContext = await controller.resolveWorkspaceContext(cwd);
+        // An explicit workspaceId means "this workspace itself", as the host binds it.
+        if (typeof body.workspaceId === 'string') {
+          const bound = workspaceContext.registeredWorkspaces.find((w) => w.id === body.workspaceId);
+          if (bound) workspaceContext.workspace = { id: bound.id, path: bound.path };
+        }
         const candidates = resolveCandidates(store.getSnapshot(), {
           isSchedule: Boolean(body.isSchedule),
           taskId: typeof body.taskId === 'string' ? body.taskId : undefined,
-          workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
-          cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+          cwd,
+          ...workspaceContext,
         });
         return sendJson(res, 200, {
           ok: true,
