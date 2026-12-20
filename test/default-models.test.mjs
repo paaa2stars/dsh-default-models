@@ -19,6 +19,7 @@ import { DefaultModelsController } from '../src/host/controller.js';
 import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
 import { describeInheritLabels } from '../src/client/api.js';
 import { createSchedulePortalComponent } from '../src/client/schedule-portal.js';
+import { buildWorkspaceCascade, createWorkspaceMenuEntry } from '../src/client/workspace-menu.js';
 
 // --- Helpers for mocking Cordis host context & HTTP req/res ---
 
@@ -950,6 +951,7 @@ function loadBuiltClient({ fetchImpl, React } = {}) {
   const plugin = registered.factory((id) => {
     if (id === 'react') return React ?? { createElement: () => null, Fragment: Symbol('Fragment') };
     if (id === 'react-dom') return { createPortal: (x) => x };
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { MenuItemButton: () => null, MenuSurface: () => null };
     throw new Error(`Unexpected require: ${id}`);
   });
   assert.equal(plugin.name, 'dsh-default-models');
@@ -996,13 +998,13 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section.icon' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
-  assert.ok(registeredSlots.some((s) => s.name === 'contextMenu.icon' && s.key === 'default-models.icon'));
-  const wsMenu = registeredMenus.find((m) => m.target === 'workspace' && m.id === 'default-models.workspace');
-  assert.ok(wsMenu, 'workspace context menu should be registered');
-  const items = wsMenu.resolve({ workspaceId: 'ws-1', displayTitle: 'alpha' });
-  assert.equal(items.length, 1);
-  assert.match(items[0].label, /默认模型/);
-  assert.ok(Array.isArray(items[0].children) && items[0].children.length >= 2);
+  // The workspace menu row draws its own levels, so it is a content row of the host menu
+  // rather than a `contextMenus.register` contribution, and needs the shared menu primitives.
+  const entry = registeredSlots.find((s) => s.name === 'contextMenu.content' && s.key === 'workspace');
+  assert.ok(entry, 'the workspace menu content row should be registered under the workspace key');
+  assert.equal(typeof entry.Component, 'function');
+  assert.equal(registeredMenus.length, 0, 'a nested contribution renders as rows that do nothing');
+  assert.ok(clientCode.includes("require('@deepseek-ai/dsh-client-ui-primitives/client')"));
   // Terminology consistency checks across built client bundle
   assert.ok(clientCode.includes('供应商默认'), 'client copy should translate provider as 供应商');
   assert.ok(!clientCode.includes('服务商'), 'client copy should not mix 服务商');
@@ -1011,7 +1013,7 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   // The row's picker already shows the chosen model, so a 「已自定义」 badge is pure repetition.
   assert.ok(!clientCode.includes("'已自定义')"), 'client should not render a redundant 已自定义 badge');
   assert.ok(!clientCode.includes('不指定（由供应商决定）'), 'client should not offer the redundant 不指定 option');
-  // The workspace menu offers reasoning effort itself, and marks selection with a drawn check.
+  // The workspace menu cascades to reasoning effort, and marks selection with a drawn check.
   assert.ok(!clientCode.includes('含思考强度'), 'workspace menu copy should not point reasoning effort to another window');
   assert.ok(!clientCode.includes("'✓ '"), 'menu selection should be marked by the check icon, not a text prefix');
 });
@@ -1063,12 +1065,10 @@ const MENU_CATALOG = {
   ],
 };
 
-const MARK = { blank: 'default-models.blank', check: 'default-models.check', dot: 'default-models.dot' };
-
 /** State with one rule for the workspace the menu is opened on. */
 function menuState(selection) {
   return {
-    pluginVersion: '0.0.0-test',
+    status: 'ready',
     config: {
       version: 1,
       globalDefault: { enabled: false, selection: null },
@@ -1081,196 +1081,689 @@ function menuState(selection) {
     workspaces: [{ id: 'ws-1', title: 'alpha', path: '/repos/alpha' }],
     schedules: [],
     catalog: MENU_CATALOG,
-    adapterDefaultEfforts: {},
   };
 }
 
-/** `[label, mark key, true?]` for each row of the 「默认模型」 submenu; `true` starts a block. */
-function outline(items) {
-  // Built in this realm: deepStrictEqual compares the prototypes of arrays made in the vm sandbox.
-  return Array.from(items[0].children, (child) => [
-    child.label,
-    child.icon.key,
-    ...(child.separatorBefore ? [true] : []),
-  ]);
+test('workspace cascade rows lead each model to its efforts, starting with the default one', () => {
+  const selection = { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' };
+  const { meta, rows, summary } = buildWorkspaceCascade(menuState(selection), {
+    workspaceId: 'ws-1',
+    displayTitle: 'alpha',
+  });
+  assert.equal(summary, '默认模型 · GLM-5.4 · Max');
+  assert.deepEqual(meta, { path: '/repos/alpha', title: 'alpha' });
+  assert.deepEqual(
+    rows.map((row) => [
+      row.label,
+      row.separatorBefore ?? false,
+      row.selected ?? false,
+      row.efforts?.map((effort) => [effort.label, effort.selected]),
+    ]),
+    [
+      ['跟随全局默认', false, false, undefined],
+      // A provider's first row starts a block; the current model carries the check.
+      ['Gemini Neon (Antigravity)', true, false, [['默认思考强度', false], ['Low', false], ['High', false]]],
+      // A model without reasoning efforts is picked outright.
+      ['Plain Chat', false, false, undefined],
+      ['GLM-5.4', true, true, [['默认思考强度', false], ['Low', false], ['High', false], ['Max', true]]],
+      ['Gemini Neon (Magpie)', false, false, [['默认思考强度', false], ['Low', false]]],
+      ['更多设置…', true, false, undefined],
+    ],
+  );
+  assert.deepEqual(rows[2].selection, { provider: 'antigravity', model: 'plain-chat' });
+  assert.deepEqual(rows[3].selection, { provider: 'magpie', model: 'zhipu/glm-5.4' });
+  assert.deepEqual(rows[3].efforts[0].selection, { provider: 'magpie', model: 'zhipu/glm-5.4' });
+  assert.deepEqual(rows[3].efforts[3].selection, selection);
+  assert.equal(rows[5].configure, true);
+
+  // Following the global default is the selected row while the workspace has no rule.
+  const inherit = buildWorkspaceCascade(menuState(null), { workspaceId: 'ws-1' });
+  assert.equal(inherit.summary, '默认模型 · 跟随全局');
+  assert.equal(inherit.rows[0].selected, true);
+  assert.ok(inherit.rows.slice(1).every((row) => !row.selected));
+  // A rule naming effort High marks that effort, not the model row or the default one.
+  const high = buildWorkspaceCascade(
+    menuState({ provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'high' }),
+    { workspaceId: 'ws-1' },
+  );
+  assert.deepEqual(high.rows[3].efforts.map((effort) => effort.selected), [false, false, true, false]);
+  // A rule naming only the model marks its default reasoning effort.
+  const bare = buildWorkspaceCascade(menuState({ provider: 'magpie', model: 'zhipu/glm-5.4' }), {
+    workspaceId: 'ws-1',
+  });
+  assert.deepEqual(bare.rows[3].efforts.map((effort) => effort.selected), [true, false, false, false]);
+  assert.equal(bare.summary, '默认模型 · GLM-5.4');
+});
+
+// --- Driving the menu row in a small tree ---
+
+/**
+ * State set while a DOM event runs is rendered once the outermost handler returns, as React
+ * batches it; state set outside an event renders at once.
+ */
+const domBus = { depth: 0, queued: false, flush: () => {} };
+const enterEvent = () => {
+  domBus.depth += 1;
+};
+const exitEvent = () => {
+  domBus.depth -= 1;
+  if (domBus.depth === 0 && domBus.queued) {
+    domBus.queued = false;
+    domBus.flush();
+  }
+};
+
+/** The least DOM the cascade relies on: attributes, tree relations, focus and a few selectors. */
+class DomEl {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    this.handlers = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
+    this.children = [];
+    this.text = '';
+    this.parentNode = null;
+  }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  /** Every row is 34px high, as in a native menu. */
+  get offsetHeight() { return 34 * this.querySelectorAll('button').length; }
+  get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
+  appendChild(child) {
+    if (!(child instanceof DomEl)) {
+      this.text += String(child);
+      return child;
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  *walk() {
+    yield this;
+    for (const child of this.children) yield* child.walk();
+  }
+  matches(selector) {
+    const match = selector.match(/^([a-z]+)?((?:\[[^\]]+\])*)(:not\(:disabled\))?$/i);
+    if (!match) throw new Error(`Unsupported selector: ${selector}`);
+    if (match[1] && this.tagName !== match[1].toUpperCase()) return false;
+    if (match[3] && this.getAttribute('disabled') !== null) return false;
+    return (match[2].match(/\[[^\]]+\]/g) ?? []).every((part) => {
+      const [, name, value] = part.match(/^\[([\w-]+)(?:="([^"]*)")?\]$/);
+      return value === undefined ? this.getAttribute(name) !== null : this.getAttribute(name) === value;
+    });
+  }
+  querySelectorAll(selector) { return [...this.walk()].filter((el) => el !== this && el.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) if (cur.matches(selector)) return cur;
+    return null;
+  }
+  contains(node) {
+    for (let cur = node; cur; cur = cur.parentNode) if (cur === this) return true;
+    return false;
+  }
+  focus() {
+    enterEvent();
+    try {
+      document.activeElement = this;
+      this.bubble('focus', { target: this });
+    } finally {
+      exitEvent();
+    }
+  }
+  click() {
+    enterEvent();
+    try {
+      this.bubble('click', { target: this });
+    } finally {
+      exitEvent();
+    }
+  }
+  /** Run a React handler on this element, as a DOM event that does not bubble would. */
+  fire(type, event) {
+    enterEvent();
+    try {
+      this.handlers[`on${type}`]?.({ target: this, ...event });
+    } finally {
+      exitEvent();
+    }
+  }
+  /** Run a React handler on this element and its ancestors until one stops the event. */
+  bubble(type, event = {}) {
+    const name = `on${type[0].toUpperCase()}${type.slice(1)}`;
+    enterEvent();
+    try {
+      for (let cur = this; cur; cur = cur.parentNode) {
+        const payload = {
+          defaultPrevented: false,
+          stopped: false,
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this.stopped = true; },
+          ...event,
+          target: this,
+        };
+        cur.handlers[name]?.(payload);
+        if (payload.stopped) return payload;
+      }
+      return { target: this, ...event };
+    } finally {
+      exitEvent();
+    }
+  }
+}
+
+/** `document` and `window` for one test: an active element and document-level listeners. */
+function installDomGlobals() {
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    Element: globalThis.Element,
+  };
+  const listeners = new Map();
+  globalThis.Element = DomEl;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatch(type, target) {
+      enterEvent();
+      try {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ type, target });
+      } finally {
+        exitEvent();
+      }
+    },
+  };
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  return {
+    document: globalThis.document,
+    restore() {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete globalThis[name];
+        else globalThis[name] = value;
+      }
+    },
+  };
 }
 
 /**
- * Serve `state` from the plugin API, record every write, and resolve the workspace menu
- * once the client store has loaded.
+ * A tiny React stand-in that drives one component tree: function components, fragments, host
+ * elements and the hooks the menu row uses. A re-render keeps the host element at each tree
+ * position, so focus and refs survive it, as they do in React.
  */
-async function openWorkspaceMenu({ state, React } = {}) {
-  const posts = [];
-  const { registeredSlots, registeredMenus } = loadBuiltClient({
-    React,
-    fetchImpl: async (url, options = {}) => {
-      if ((options.method ?? 'GET').toUpperCase() === 'POST') {
-        posts.push(JSON.parse(options.body));
-        return { ok: true, json: async () => ({ ok: true, config: state.config }) };
-      }
-      return { ok: true, json: async () => ({ ok: true, ...state }) };
+function createTreeReact() {
+  const Fragment = Symbol('Fragment');
+  const createElement = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } });
+  const instances = new Map();
+  const elements = new Map();
+  const effects = { layout: [], passive: [] };
+  let active = null;
+  let dirty = false;
+  let flushing = false;
+  let nextId = 0;
+  const changed = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+  const slot = () => {
+    active.slots[active.cursor] ??= {};
+    return active.slots[active.cursor++];
+  };
+  const update = (s, next) => {
+    const value = typeof next === 'function' ? next(s.value) : next;
+    if (!Object.is(value, s.value)) {
+      s.value = value;
+      if (domBus.depth > 0) domBus.queued = true;
+      else if (flushing) dirty = true;
+      else flush();
+    }
+  };
+  const setEffect = (queue, fn, deps) => {
+    const s = slot();
+    if (!changed(s.deps, deps)) return;
+    s.deps = deps;
+    s.fn = fn;
+    s.queue = queue;
+    queue.push(s);
+  };
+
+  const React = {
+    createElement,
+    Fragment,
+    useState(init) {
+      const s = slot();
+      if (!('value' in s)) s.value = typeof init === 'function' ? init() : init;
+      return [s.value, (next) => update(s, next)];
     },
-  });
-  const wsMenu = registeredMenus.find((m) => m.target === 'workspace' && m.id === 'default-models.workspace');
-  const target = { workspaceId: 'ws-1', displayTitle: 'alpha' };
-  let items = wsMenu.resolve(target);
-  // Before the store loads, the submenu holds only 「跟随全局默认」 and 「更多设置…」.
-  for (let i = 0; i < 40 && items[0].children.length <= 2; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    items = wsMenu.resolve(target);
+    useRef(init) {
+      const s = slot();
+      if (!('current' in s)) s.current = init;
+      return s;
+    },
+    useMemo(fn, deps) {
+      const s = slot();
+      if (changed(s.deps, deps)) {
+        s.deps = deps;
+        s.value = fn();
+      }
+      return s.value;
+    },
+    useCallback: (fn) => fn,
+    useId() {
+      const s = slot();
+      s.id ??= `r${(nextId += 1)}`;
+      return s.id;
+    },
+    useLayoutEffect: (fn, deps) => setEffect(effects.layout, fn, deps),
+    useEffect: (fn, deps) => setEffect(effects.passive, fn, deps),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  };
+
+  let root = null;
+  let tree = null;
+  let visited = new Set();
+  const setRef = (ref, element) => {
+    if (typeof ref === 'function') ref(element);
+    else if (ref) ref.current = element;
+    return ref;
+  };
+  function render(element, path, parent) {
+    if (element === null || element === undefined || typeof element === 'boolean') return;
+    if (Array.isArray(element)) {
+      element.forEach((child, index) => render(child, `${path}.${index}`, parent));
+      return;
+    }
+    if (typeof element !== 'object') {
+      parent.appendChild(String(element));
+      return;
+    }
+    const { type, props } = element;
+    if (type === Fragment) {
+      render(props.children, path, parent);
+      return;
+    }
+    if (typeof type === 'function') {
+      instances.get(path) ?? instances.set(path, { slots: [] });
+      const instance = instances.get(path);
+      visited.add(path);
+      const outer = active;
+      active = instance;
+      instance.cursor = 0;
+      const output = type(props);
+      active = outer;
+      // A component's output is its own position: a component it returns is another instance.
+      render(output, `${path}>`, parent);
+      return;
+    }
+    elements.get(path) ?? elements.set(path, new DomEl(type));
+    const el = elements.get(path);
+    visited.add(path);
+    el.attrs = {};
+    el.handlers = {};
+    for (const [name, value] of Object.entries(props)) {
+      if (name === 'children') continue;
+      if (name === 'ref') {
+        el.refValue = setRef(value, el);
+      } else if (name === 'style') {
+        // Only the keys React gave are React's; a key the component set itself stays.
+        for (const key of el.styleKeys ?? []) if (!(key in value)) delete el.style[key];
+        Object.assign(el.style, value);
+        el.styleKeys = Object.keys(value);
+      } else if (/^on[A-Z]/.test(name)) {
+        if (value) el.handlers[name] = value;
+      } else if (name.startsWith('aria-')) {
+        // React writes `false` to an ARIA attribute as "false".
+        if (value !== null && value !== undefined) el.setAttribute(name, String(value));
+      } else if (value !== null && value !== undefined && value !== false) {
+        el.setAttribute(name === 'className' ? 'class' : name, value === true ? '' : String(value));
+      }
+    }
+    el.children = [];
+    el.text = '';
+    render(props.children, path, el);
+    parent.appendChild(el);
   }
-  return { items, posts, registeredSlots };
-}
+  const runEffects = (queue) => {
+    // Children render after their parent, so they queued later: run them first.
+    for (const s of [...queue].reverse()) {
+      s.cleanup?.();
+      s.cleanup = s.fn();
+      s.fn = undefined;
+    }
+  };
 
-test('workspace menu picks a workspace default model and reasoning effort in one row', async () => {
-  const { items, posts, registeredSlots } = await openWorkspaceMenu({
-    state: menuState({ provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' }),
-  });
-
-  assert.equal(items[0].label, '默认模型 · GLM-5.4 · Max');
-  // The current model leads. Its model row means the default reasoning effort; each
-  // The selection names Max, so the model row itself is not the selected one.
-  assert.deepEqual(outline(items), [
-    ['跟随全局默认', MARK.blank],
-    ['GLM-5.4', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['High', MARK.dot],
-    ['Max', MARK.check],
-    ['Gemini Neon (Antigravity)', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['High', MARK.dot],
-    ['Plain Chat', MARK.blank, true],
-    ['Gemini Neon (Magpie)', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['更多设置…', MARK.blank, true],
-  ]);
-
-  // Every row has its own id and draws a mark the plugin registered.
-  const marks = new Set(
-    registeredSlots.filter((s) => s.name === 'contextMenu.icon').map((s) => s.key),
-  );
-  const actions = [items[0], ...items[0].children];
-  assert.equal(new Set(actions.map((action) => action.id)).size, actions.length);
-  for (const action of actions) {
-    assert.ok(marks.has(action.icon.key), `「${action.label}」 should draw a registered mark`);
-  }
-
-  const children = items[0].children;
-  await children[2].run();
-  await children[1].run();
-  await children[0].run();
-  assert.deepEqual(
-    posts.map((body) => body.selection),
-    [
-      { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'low' },
-      { provider: 'magpie', model: 'zhipu/glm-5.4' },
-      null,
-    ],
-  );
-  assert.equal(posts[0].workspaceId, 'ws-1');
-  assert.equal(posts[0].title, 'alpha');
-  assert.equal(posts[0].path, '/repos/alpha');
-
-  // A rejected save reaches the menu, which reports it instead of closing silently.
-  for (const child of children.slice(0, -1)) assert.equal(child.failureLabel, '设置工作区默认模型失败');
-});
-
-test('workspace menu marks 跟随全局默认 and keeps catalog order while nothing is selected', async () => {
-  const { items } = await openWorkspaceMenu({ state: menuState(null) });
-  assert.equal(items[0].label, '默认模型 · 跟随全局');
-  assert.deepEqual(outline(items), [
-    ['跟随全局默认', MARK.check],
-    ['Gemini Neon (Antigravity)', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['High', MARK.dot],
-    ['Plain Chat', MARK.blank, true],
-    ['GLM-5.4', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['High', MARK.dot],
-    ['Max', MARK.dot],
-    ['Gemini Neon (Magpie)', MARK.blank, true],
-    ['Low', MARK.dot],
-    ['更多设置…', MARK.blank, true],
-  ]);
-});
-
-test('workspace menu lists every effort up to 60 rows, then only those of the current model', async () => {
-  /** One provider offering `count` models that share `effortCount` reasoning efforts. */
-  const wideCatalog = (count, effortCount) => ({
-    groups: [
-      {
-        id: 'p',
-        name: 'P',
-        models: Array.from({ length: count }, (_, i) => ({
-          id: `m${i}`,
-          name: `M${i}`,
-          reasoning: {
-            efforts: Array.from({ length: effortCount }, (_, e) => ({ id: `e${e}`, name: `E${e}` })),
-          },
-        })),
-      },
-    ],
-  });
-  const selection = { provider: 'p', model: 'm5', reasoningEffort: 'e1' };
-  const effortRows = ['E0', 'E1', 'E2', 'E3'].map((name) => [name, MARK.dot]);
-  effortRows[1][1] = MARK.check;
-  const otherModels = (count) =>
-    Array.from({ length: count }, (_, i) => `M${i}`).filter((name) => name !== 'M5');
-
-  // 12 models × (1 model row + 4 effort rows) = 60 rows: still fully expanded.
-  const full = await openWorkspaceMenu({
-    state: { ...menuState(selection), catalog: wideCatalog(12, 4) },
-  });
-  const expanded = [['跟随全局默认', MARK.blank]];
-  for (const name of ['M5', ...otherModels(12)]) {
-    // The current selection names effort E1, so the model row itself is not selected.
-    expanded.push([name, MARK.blank, true]);
-    for (const effort of ['E0', 'E1', 'E2', 'E3']) {
-      // Only the current model has a selected effort.
-      expanded.push([effort, name === 'M5' && effort === 'E1' ? MARK.check : MARK.dot]);
+  /** Render until the state stops changing. A render asked for while rendering joins the loop. */
+  function flush() {
+    if (flushing) {
+      dirty = true;
+      return root;
+    }
+    flushing = true;
+    try {
+      for (let round = 0; round < 25; round += 1) {
+        dirty = false;
+        visited = new Set();
+        effects.layout = [];
+        effects.passive = [];
+        root.children = [];
+        root.text = '';
+        render(tree, '', root);
+        // Tree positions that vanished unmount: their refs let go and their effects clean up.
+        for (const [path, el] of elements) {
+          if (!visited.has(path)) {
+            setRef(el.refValue, null);
+            elements.delete(path);
+          }
+        }
+        for (const [path, instance] of instances) {
+          if (!visited.has(path)) {
+            for (const s of instance.slots) s.cleanup?.();
+            instances.delete(path);
+          }
+        }
+        runEffects(effects.layout);
+        runEffects(effects.passive);
+        if (!dirty) return root;
+      }
+      throw new Error('The tree did not settle');
+    } finally {
+      flushing = false;
     }
   }
-  expanded.push(['更多设置…', MARK.blank, true]);
-  assert.deepEqual(outline(full.items), expanded);
+  domBus.flush = flush;
 
-  // One model more: the other models keep a single row in one block.
-  const compact = await openWorkspaceMenu({
-    state: { ...menuState(selection), catalog: wideCatalog(13, 4) },
+  return {
+    React,
+    mount(element) {
+      tree = element;
+      root = new DomEl('root');
+      return flush();
+    },
+  };
+}
+
+/** Menu primitives laid out like the real rows, keeping what the cascade relies on. */
+function createMenuPrimitives(h) {
+  const MenuItemButton = ({ onSelect, icon, selected, separatorBefore, wrapperProps, children, ...button }) =>
+    h(
+      'div',
+      wrapperProps,
+      separatorBefore ? h('div', { role: 'separator' }) : null,
+      h(
+        'button',
+        { ...button, type: 'button', role: 'menuitem', onClick: onSelect },
+        icon ? h('span', { 'data-icon': '' }, icon) : null,
+        h('span', null, children),
+        selected ? h('span', { 'data-check': '' }) : null,
+        button['aria-haspopup'] ? h('span', { 'data-chevron': '' }) : null,
+      ),
+    );
+  const MenuSurface = ({ children, ...props }) => h('div', props, children);
+  return { MenuItemButton, MenuSurface };
+}
+
+/**
+ * Mount the workspace menu row over `state`, the way the host menu does, with a store that
+ * records writes. Call `restore()` when done.
+ */
+function openWorkspaceMenuRow({ selection = null, failSave = false } = {}) {
+  const dom = installDomGlobals();
+  const { React, mount } = createTreeReact();
+  const store = {
+    saves: [],
+    modal: undefined,
+    subscribe: () => () => {},
+    getSnapshot: () => ({ ...menuState(selection), failSave }),
+    load: async () => {},
+    setWorkspaceDefault: (workspaceId, picked, meta) => {
+      store.saves.push({ workspaceId, selection: picked, meta });
+      return failSave ? Promise.reject(new Error('save failed')) : Promise.resolve({});
+    },
+    openModal: (request) => {
+      store.modal = request;
+    },
+  };
+  const notices = [];
+  const events = { dismissed: 0 };
+  const WorkspaceDefaultModelRow = createWorkspaceMenuEntry(React, createMenuPrimitives(React.createElement), store, {
+    notify: (text) => notices.push(text),
   });
-  assert.deepEqual(outline(compact.items), [
-    ['跟随全局默认', MARK.blank],
-    ['M5', MARK.blank, true],
-    ...effortRows,
-    ...otherModels(13).map((name, i) => [name, MARK.blank, ...(i === 0 ? [true] : [])]),
-    ['更多设置…', MARK.blank, true],
-  ]);
+  const element = React.createElement(WorkspaceDefaultModelRow, {
+    target: { kind: 'workspace', value: { workspaceId: 'ws-1', displayTitle: 'alpha' } },
+    dismiss: () => {
+      events.dismissed += 1;
+    },
+  });
+  const root = mount(element);
+
+  /** Rows listed directly by a level, in order; rows of a nested level are left out. */
+  const rowsOf = (level) =>
+    level.querySelectorAll('button[data-dsh-dm-casc-row]').filter((button) => button.closest('[role="menu"]') === level);
+  return {
+    root,
+    document: dom.document,
+    store,
+    notices,
+    events,
+    restore: dom.restore,
+    row: (label, scope = root) => scope.querySelectorAll('button').find((button) => button.textContent === label),
+    levels: () => root.querySelectorAll('[role="menu"]'),
+    labelsOf: (level) => rowsOf(level).map((button) => button.textContent),
+    /** Rows whose leading icon is the check. */
+    leadingChecksOf: (level) =>
+      rowsOf(level).filter((button) => button.querySelector('[data-icon]')?.querySelector('path')),
+    /** Rows that carry the trailing check of a native selected row. */
+    trailingChecksOf: (level) => rowsOf(level).filter((button) => button.querySelector('[data-check]')),
+    separatorsOf: (level) => level.querySelectorAll('[role="separator"]'),
+    get focused() { return dom.document.activeElement; },
+  };
+}
+
+test('workspace menu row opens its first level on hover, focus and click, and closes when left', (t) => {
+  const menu = openWorkspaceMenuRow({ selection: { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const entry = menu.row('默认模型 · GLM-5.4 · Max');
+    assert.equal(entry.getAttribute('aria-haspopup'), 'menu');
+    assert.equal(entry.getAttribute('aria-expanded'), 'false');
+    assert.match(entry.style.anchorName, /^--dsh-dm-casc-r\d+$/);
+    assert.equal(menu.levels().length, 0);
+
+    // Hovering opens the level beside the row and leaves focus alone.
+    entry.parentNode.fire('PointerEnter', { pointerType: 'mouse' });
+    assert.equal(menu.levels().length, 1);
+    assert.equal(entry.getAttribute('aria-expanded'), 'true');
+    const [level] = menu.levels();
+    assert.equal(level.getAttribute('aria-label'), '默认模型 · GLM-5.4 · Max');
+    assert.equal(level.style.positionAnchor, entry.style.anchorName);
+    assert.equal(level.style.visibility, undefined, 'the card shows once its height is known');
+    assert.equal(level.style['--dsh-dm-casc-height'], `${34 * 6}px`);
+    assert.deepEqual(menu.labelsOf(level), [
+      '跟随全局默认',
+      'Gemini Neon (Antigravity)',
+      'Plain Chat',
+      'GLM-5.4',
+      'Gemini Neon (Magpie)',
+      '更多设置…',
+    ]);
+    // Models with reasoning efforts open a level; the current model carries the check.
+    assert.deepEqual(
+      level.querySelectorAll('button[aria-haspopup="menu"]').map((button) => button.textContent),
+      ['Gemini Neon (Antigravity)', 'GLM-5.4', 'Gemini Neon (Magpie)'],
+    );
+    assert.deepEqual(menu.leadingChecksOf(level).map((button) => button.textContent), ['GLM-5.4']);
+    // A block per provider, and one before 更多设置….
+    assert.equal(menu.separatorsOf(level).length, 3);
+
+    // Leaving the row closes the level after the grace period.
+    entry.parentNode.fire('PointerLeave', { pointerType: 'mouse' });
+    t.mock.timers.tick(199);
+    assert.equal(menu.levels().length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(menu.levels().length, 0);
+
+    // A touch pointer does not hover. A click opens the level and goes into it.
+    entry.parentNode.fire('PointerEnter', { pointerType: 'touch' });
+    assert.equal(menu.levels().length, 0);
+    entry.focus();
+    entry.click();
+    assert.equal(menu.focused.textContent, '跟随全局默认');
+
+    // Moving the pointer or the focus to another row of the host menu closes it.
+    menu.document.dispatch('pointerover', new DomEl('button'));
+    assert.equal(menu.levels().length, 0);
+    menu.document.dispatch('focusin', new DomEl('button'));
+    assert.equal(menu.levels().length, 0);
+
+    // Reaching the row by keyboard shows its level but keeps focus on the row.
+    entry.focus();
+    assert.equal(menu.levels().length, 1);
+    assert.equal(menu.focused, entry);
+    // Entering the level again, then leaving it by pointer, closes it after the grace period too.
+    entry.click();
+    assert.equal(menu.focused.textContent, '跟随全局默认');
+    menu.levels()[0].fire('PointerLeave', { pointerType: 'mouse' });
+    t.mock.timers.tick(200);
+    assert.equal(menu.levels().length, 0);
+  } finally {
+    menu.restore();
+  }
 });
 
-test('workspace menu marks reuse the native menu check artwork', () => {
-  const treeReact = {
-    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    Fragment: Symbol('Fragment'),
-  };
-  const { registeredSlots } = loadBuiltClient({ React: treeReact });
-  const mark = (key) =>
-    registeredSlots.find((s) => s.name === 'contextMenu.icon' && s.key === key).Component();
+test('workspace menu row cascades model › reasoning effort and saves what was picked', () => {
+  const menu = openWorkspaceMenuRow({ selection: { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' } });
+  try {
+    const entry = menu.row('默认模型 · GLM-5.4 · Max');
+    entry.parentNode.fire('PointerEnter', { pointerType: 'mouse' });
+    const [level] = menu.levels();
 
-  const check = mark(MARK.check);
-  assert.equal(check.type, 'svg');
-  assert.equal(check.props.strokeWidth, 1);
-  assert.deepEqual(
-    check.children.map((node) => node.type),
-    ['path'],
-  );
-  assert.equal(
-    check.children[0].props.d,
-    'M2.25 8.5L5.49732 11.7473C5.90519 12.1552 6.57263 12.1344 6.95426 11.7018L13.75 4',
-  );
-  assert.deepEqual(
-    mark(MARK.dot).children.map((node) => node.type),
-    ['circle'],
-  );
-  assert.deepEqual(mark(MARK.blank).children, []);
+    // Hovering a model opens its efforts beside the model's row.
+    const glm = menu.row('GLM-5.4', level);
+    glm.parentNode.fire('PointerEnter', { pointerType: 'mouse' });
+    const [, efforts] = menu.levels();
+    assert.equal(efforts.getAttribute('aria-label'), 'GLM-5.4');
+    assert.equal(efforts.style.positionAnchor, glm.style.anchorName);
+    assert.deepEqual(menu.labelsOf(efforts), ['默认思考强度', 'Low', 'High', 'Max']);
+    assert.deepEqual(menu.trailingChecksOf(efforts).map((button) => button.textContent), ['Max']);
+    assert.equal(glm.getAttribute('aria-expanded'), 'true');
+
+    // Hovering a row without efforts closes the open level instead of opening another.
+    menu.row('Plain Chat', level).bubble('PointerOver');
+    assert.equal(menu.levels().length, 1);
+    // Hovering another model swaps the open level for its efforts.
+    const mirrored = menu.row('Gemini Neon (Magpie)', level);
+    mirrored.parentNode.fire('PointerEnter', { pointerType: 'mouse' });
+    assert.equal(menu.levels().length, 2);
+    assert.equal(menu.levels()[1].getAttribute('aria-label'), 'Gemini Neon (Magpie)');
+    assert.deepEqual(menu.labelsOf(menu.levels()[1]), ['默认思考强度', 'Low']);
+
+    // Picking an effort saves the model together with it, and closes the menu.
+    glm.parentNode.fire('PointerEnter', { pointerType: 'mouse' });
+    menu.row('Low', menu.levels()[1]).click();
+    assert.deepEqual(menu.store.saves, [
+      {
+        workspaceId: 'ws-1',
+        selection: { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'low' },
+        meta: { path: '/repos/alpha', title: 'alpha' },
+      },
+    ]);
+    assert.equal(menu.events.dismissed, 1);
+    // The default effort, the inherit row, and a model without efforts.
+    menu.row('默认思考强度', menu.levels()[1]).click();
+    menu.row('跟随全局默认', level).click();
+    menu.row('Plain Chat', level).click();
+    assert.deepEqual(
+      menu.store.saves.map((save) => save.selection),
+      [
+        { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'low' },
+        { provider: 'magpie', model: 'zhipu/glm-5.4' },
+        null,
+        { provider: 'antigravity', model: 'plain-chat' },
+      ],
+    );
+    assert.ok(
+      menu.store.saves.every(
+        (save) => save.workspaceId === 'ws-1' && save.meta.title === 'alpha' && save.meta.path === '/repos/alpha',
+      ),
+    );
+    assert.equal(menu.events.dismissed, 4);
+
+    // 更多设置… opens the window and closes the menu.
+    menu.row('更多设置…', level).click();
+    assert.deepEqual(menu.store.modal, {
+      kind: 'workspace',
+      workspaceId: 'ws-1',
+      title: 'alpha',
+      path: '/repos/alpha',
+    });
+    assert.equal(menu.events.dismissed, 5);
+  } finally {
+    menu.restore();
+  }
+});
+
+test('workspace menu row reports a pick that could not be saved', async () => {
+  const menu = openWorkspaceMenuRow({ failSave: true });
+  try {
+    const entry = menu.row('默认模型 · 跟随全局');
+    entry.focus();
+    entry.click();
+    menu.row('Plain Chat', menu.levels()[0]).click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(menu.notices, ['设置工作区默认模型失败']);
+    assert.equal(menu.events.dismissed, 1, 'the menu closes on the pick, as for a native row');
+  } finally {
+    menu.restore();
+  }
+});
+
+test('workspace menu levels walk with the arrow keys as native submenus do', () => {
+  const menu = openWorkspaceMenuRow({ selection: { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' } });
+  try {
+    const entry = menu.row('默认模型 · GLM-5.4 · Max');
+    entry.focus();
+    entry.click();
+    assert.equal(menu.focused.textContent, '跟随全局默认');
+
+    // ArrowDown walks the rows of the level it was pressed in; the host menu never sees it.
+    const key = (name) => menu.focused.bubble('KeyDown', { key: name });
+    assert.equal(key('ArrowDown').stopped, true);
+    assert.equal(menu.focused.textContent, 'Gemini Neon (Antigravity)');
+    // Reaching a model row opens its efforts beside it and keeps focus on the row.
+    assert.equal(menu.levels().length, 2);
+    assert.equal(menu.focused.closest('[role="menu"]'), menu.levels()[0]);
+    assert.equal(menu.levels()[1].getAttribute('aria-label'), 'Gemini Neon (Antigravity)');
+    key('ArrowDown');
+    assert.equal(menu.focused.textContent, 'Plain Chat');
+    assert.equal(menu.levels().length, 1, 'a row without efforts closes the level opened before it');
+    key('ArrowDown');
+    assert.equal(menu.focused.textContent, 'GLM-5.4');
+    assert.equal(menu.levels().length, 2);
+
+    // ArrowRight enters the level opened beside the row.
+    key('ArrowRight');
+    assert.equal(menu.focused.textContent, '默认思考强度');
+    assert.equal(menu.focused.closest('[role="menu"]'), menu.levels()[1]);
+    assert.deepEqual(menu.trailingChecksOf(menu.levels()[1]).map((button) => button.textContent), ['Max']);
+    key('ArrowDown');
+    assert.equal(menu.focused.textContent, 'Low');
+    key('End');
+    assert.equal(menu.focused.textContent, 'Max');
+    key('ArrowDown');
+    assert.equal(menu.focused.textContent, '默认思考强度', 'the walk wraps around inside the level');
+    key('ArrowUp');
+    assert.equal(menu.focused.textContent, 'Max');
+
+    // ArrowLeft returns to the row that opened the level, one level at a time.
+    key('ArrowLeft');
+    assert.equal(menu.levels().length, 1);
+    assert.equal(menu.focused.textContent, 'GLM-5.4');
+    key('ArrowLeft');
+    assert.equal(menu.levels().length, 0);
+    assert.equal(menu.focused, entry);
+  } finally {
+    menu.restore();
+  }
 });
 
 test('describeInheritLabels reflects fallback chain consistently', () => {

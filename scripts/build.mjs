@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
     'use strict';
     const React = require('react');
     const ReactDOM = require('react-dom');
+    const Primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const __DSH_DM_VERSION__ = ${JSON.stringify(PKG.version)};
 
 ${body
@@ -66,7 +67,7 @@ ${body
   .map((line) => (line ? `    ${line}` : ''))
   .join('\n')}
 
-    return createClientPlugin(React, ReactDOM);
+    return createClientPlugin(React, ReactDOM, Primitives);
   },
 });
 `;

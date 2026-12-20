@@ -357,6 +357,53 @@ const CSS_TEXT = `
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Levels of the workspace 「默认模型」 menu row (workspace-menu.js). The geometry of a native
+   submenu card, placed beside the row that opened it and moved up when it would not fit below. */
+.dsh-dm-casc-panel {
+  --dsh-menu-window-top: 12px;
+  position: fixed;
+  position-visibility: always;
+  top: max(var(--dsh-menu-window-top), min(anchor(top), calc(100dvh - 12px - var(--dsh-dm-casc-height, 0px))));
+  left: calc(anchor(right) + 4px);
+  right: 12px;
+  justify-self: start;
+  height: max-content;
+  position-try-fallbacks: --dsh-dm-casc-left;
+  margin: 0;
+  z-index: 1101;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(163px, calc(100vw - 24px));
+  max-width: min(360px, calc(100vw - anchor(right) - 28px));
+  max-height: calc(100dvh - 12px - var(--dsh-menu-window-top));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  --dsh-menu-row-height: 34px;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* No room on the right: open on the left of the row instead. */
+@position-try --dsh-dm-casc-left {
+  left: 12px;
+  right: calc(anchor(left) + 4px);
+  justify-self: end;
+  max-width: min(360px, calc(anchor(left) - 28px));
+}
+
+.dsh-dm-casc-rows {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
 `;
 
 export function ensureStyles() {

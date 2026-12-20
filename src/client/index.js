@@ -4,8 +4,8 @@
  * Mounts three UI integrations:
  *   1. Standalone `settings.section` page ("设置 → 默认模型") for the global default, schedule
  *      default, per-workspace / per-schedule overrides and per-model reasoning defaults.
- *   2. Official `contextMenus` (`target: 'workspace'`) that picks a workspace's default model and
- *      reasoning effort in one go.
+ *   2. A 「默认模型」 row in the Workspace `...` / right-click menu (`contextMenu.content`) that
+ *      cascades 默认模型 › 模型 › 思考强度 and saves the pick.
  *   3. Lightweight Portal overlay inside `[data-testid="task-manager-page"]` ("自动化任务")
  *      plus the Workspace detail modal host mounted in `shell.overlay`.
  */
@@ -13,11 +13,16 @@
 import { createClientStore } from './api.js';
 import { ensureStyles } from './styles.js';
 import { createModelPickerComponent, createWorkspaceModalComponent } from './model-picker.js';
-import { mountWorkspaceContextMenu } from './workspace-menu.js';
+import { mountWorkspaceMenu } from './workspace-menu.js';
 import { createSchedulePortalComponent } from './schedule-portal.js';
 import { createSettingsPanelComponent } from './settings-panel.js';
 
-export function createClientPlugin(React, ReactDOM) {
+/**
+ * @param {any} React
+ * @param {any} ReactDOM
+ * @param {{ MenuItemButton: any, MenuSurface: any }} Primitives - `@deepseek-ai/dsh-client-ui-primitives/client`.
+ */
+export function createClientPlugin(React, ReactDOM, Primitives) {
   return {
     name: 'dsh-default-models',
     apply(ctx) {
@@ -93,8 +98,8 @@ export function createClientPlugin(React, ReactDOM) {
         );
       });
 
-      // 2. Mount into Workspace `...` / right-click menu (official contextMenus service).
-      mountWorkspaceContextMenu(ctx, store, React);
+      // 2. Mount into Workspace `...` / right-click menu (official contextMenus + slots services).
+      mountWorkspaceMenu(ctx, store, React, Primitives);
     },
   };
 }
