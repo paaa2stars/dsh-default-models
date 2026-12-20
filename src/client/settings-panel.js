@@ -6,6 +6,9 @@
 
 import { describeInheritLabels, getPinnedGlobal, makeClientModelKey } from './api.js';
 
+/** How long the row that the Workspace menu pointed out stays highlighted. */
+const REVEAL_FLASH_MS = 2400;
+
 export function createSettingsPanelComponent(React, store, ModelPicker) {
   const h = React.createElement;
 
@@ -77,10 +80,18 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     const [showWorkspaces, setShowWorkspaces] = React.useState(false);
     const [showSchedules, setShowSchedules] = React.useState(false);
     const [showReasoningModels, setShowReasoningModels] = React.useState(false);
+    const pageRef = React.useRef(null);
+    const [flashId, setFlashId] = React.useState(null);
+    const revealId = snap.revealRequest;
 
     React.useEffect(() => {
       store.load(false).catch(() => {});
     }, []);
+    React.useEffect(() => {
+      if (!flashId) return undefined;
+      const timer = setTimeout(() => setFlashId(null), REVEAL_FLASH_MS);
+      return () => clearTimeout(timer);
+    }, [flashId]);
 
     const isLoading = snap.status === 'idle' || snap.status === 'loading';
     const groups = snap.catalog?.groups || [];
@@ -89,6 +100,23 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
     const inherit = describeInheritLabels(snap);
     const reasoningDefaults = snap.config.modelReasoningDefaults || {};
     const adapterDefaults = snap.adapterDefaultEfforts || {};
+
+    // Asked from the Workspace menu: list every workspace and point out that one's row.
+    // The row may still be loading, so the request waits for it.
+    React.useEffect(() => {
+      if (!revealId) return;
+      if (!showWorkspaces) {
+        setShowWorkspaces(true);
+        return;
+      }
+      const row = Array.from(pageRef.current?.querySelectorAll('[data-dsh-dm-workspace-row]') ?? []).find(
+        (element) => element.getAttribute('data-dsh-dm-workspace-row') === revealId,
+      );
+      if (!row) return;
+      store.clearReveal();
+      row.scrollIntoView?.({ block: 'center' });
+      setFlashId(revealId);
+    }, [revealId, showWorkspaces, isLoading]);
 
     // Workspaces customized vs all
     const customizedWorkspaces = snap.workspaces.filter(
@@ -141,7 +169,7 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
 
     return h(
       'div',
-      { className: 'dsh-dm-page', 'aria-label': '默认模型设置' },
+      { ref: pageRef, className: 'dsh-dm-page', 'aria-label': '默认模型设置' },
 
       // Top page title outside cards (matching native "通用设置")
       h('h2', { className: 'dsh-dm-page-title' }, '默认模型'),
@@ -245,7 +273,11 @@ export function createSettingsPanelComponent(React, store, ModelPicker) {
                     const wsName = ws.title || ws.id;
                     return h(
                       'div',
-                      { key: ws.id, className: 'dsh-dm-row' },
+                      {
+                        key: ws.id,
+                        className: `dsh-dm-row${flashId === ws.id ? ' dsh-dm-row-flash' : ''}`,
+                        'data-dsh-dm-workspace-row': ws.id,
+                      },
                       h(
                         'div',
                         { className: 'dsh-dm-label-col', style: { overflow: 'hidden' } },

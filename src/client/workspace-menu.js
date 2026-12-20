@@ -10,6 +10,7 @@
  */
 
 import { formatSelectionShort } from './api.js';
+import { openDefaultModelsSettings } from './settings-link.js';
 
 /** The pointer may cross the gap between a row and its panel this long before the panel closes. */
 const LEAVE_GRACE_MS = 200;
@@ -98,7 +99,7 @@ export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
     });
     previousProvider = group.id;
   }
-  rows.push({ key: 'configure', label: '更多设置…', separatorBefore: true, configure: true });
+  rows.push({ key: 'settings', label: '在设置中打开…', separatorBefore: true, settings: true });
 
   return {
     meta,
@@ -113,9 +114,10 @@ export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
  * @param {any} React
  * @param {{ MenuItemButton: any, MenuSurface: any }} Primitives - `@deepseek-ai/dsh-client-ui-primitives/client`.
  * @param {any} store - Client store.
- * @param {{ notify: (text: string) => void }} contextMenus - DSH context menu service.
+ * @param {{ notify: (text: string) => void, openSettings: () => void }} services
+ *   Feedback outside the menu, and the way to its settings page.
  */
-export function createWorkspaceMenuEntry(React, Primitives, store, contextMenus) {
+export function createWorkspaceMenuEntry(React, Primitives, store, services) {
   const h = React.createElement;
   const { MenuItemButton, MenuSurface } = Primitives;
 
@@ -431,12 +433,14 @@ export function createWorkspaceMenuEntry(React, Primitives, store, contextMenus)
     const pick = (row) => {
       // The menu closes on the pick, as it does for a native row; a failed save is reported afterwards.
       dismiss();
-      if (row.configure) {
-        store.openModal({ kind: 'workspace', workspaceId, title: meta.title, path: meta.path });
+      if (row.settings) {
+        // The settings page shows this workspace's row once it is open.
+        if (services.openSettings()) store.requestReveal(workspaceId);
+        else services.notify('没能打开设置，请从侧栏打开「设置 → 默认模型」');
         return;
       }
       store.setWorkspaceDefault(workspaceId, row.selection, meta).catch(() => {
-        contextMenus.notify(FAILURE_LABEL);
+        services.notify(FAILURE_LABEL);
       });
     };
 
@@ -463,7 +467,10 @@ export function createWorkspaceMenuEntry(React, Primitives, store, contextMenus)
  */
 export function mountWorkspaceMenu(ctx, store, React, Primitives) {
   ctx.inject(['contextMenus'], (scope) => {
-    const WorkspaceDefaultModelRow = createWorkspaceMenuEntry(React, Primitives, store, scope.contextMenus);
+    const WorkspaceDefaultModelRow = createWorkspaceMenuEntry(React, Primitives, store, {
+      notify: (text) => scope.contextMenus.notify(text),
+      openSettings: () => openDefaultModelsSettings(scope),
+    });
     scope.inject(['slots'], (slotScope) => {
       slotScope.slots.inject('contextMenu.content', () =>
         slotScope.slots.register(

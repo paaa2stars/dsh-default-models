@@ -75,7 +75,7 @@ export function formatSelectionShort(sel, groups) {
 
 /**
  * Single source of truth for the "inherit" option labels shown at every layer, so the
- * settings page, workspace modal and schedule page all describe the fallback chain the same way:
+ * settings page and schedule page all describe the fallback chain the same way:
  *   schedule task → schedule default → workspace default → global default.
  */
 export function getPinnedGlobal(config) {
@@ -135,7 +135,7 @@ export function createClientStore(ctx) {
     schedules: [],
     catalog: { groups: [], failures: [], defaultSelection: null },
     adapterDefaultEfforts: {},
-    modalRequest: null, // { kind: 'workspace', workspaceId, title, path } | null
+    revealRequest: null, // Workspace id whose row the settings page should show | null
   };
 
   const listeners = new Set();
@@ -336,11 +336,12 @@ export function createClientStore(ctx) {
       }
       return res;
     },
-    openModal(modalRequest) {
-      setState({ modalRequest });
+    /** Ask the settings page to show one workspace's row; cleared once the page has. */
+    requestReveal(workspaceId) {
+      setState({ revealRequest: workspaceId });
     },
-    closeModal() {
-      setState({ modalRequest: null });
+    clearReveal() {
+      setState({ revealRequest: null });
     },
   };
 }

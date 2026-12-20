@@ -29,6 +29,7 @@ writeFileSync(join(LIB_DIR, 'index.js'), hostOut, 'utf8');
 const CLIENT_MODULES = [
   'src/client/api.js',
   'src/client/styles.js',
+  'src/client/settings-link.js',
   'src/client/model-picker.js',
   'src/client/workspace-menu.js',
   'src/client/schedule-portal.js',

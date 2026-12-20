@@ -1,8 +1,8 @@
 /**
- * Reusable Provider/Model/ReasoningEffort selector and Workspace Modal dialog.
+ * Reusable Provider/Model/ReasoningEffort selector.
  */
 
-import { describeInheritLabels, getModelInfo } from './api.js';
+import { getModelInfo } from './api.js';
 
 const KEY_SEP = '\u0000';
 
@@ -115,118 +115,5 @@ export function createModelPickerComponent(React) {
           )
         : null,
     );
-  };
-}
-
-/**
- * Modal overlay used by the Workspace context menu's "更多设置…" action.
- */
-export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicker) {
-  const h = React.createElement;
-
-  return function WorkspaceDefaultModelModal() {
-    const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-    const req = snap.modalRequest;
-
-    const existing = req?.kind === 'workspace' ? snap.config.workspaces?.[req.workspaceId]?.selection ?? null : null;
-    const [draft, setDraft] = React.useState(existing);
-    const [saving, setSaving] = React.useState(false);
-    const [saveError, setSaveError] = React.useState(null);
-
-    React.useEffect(() => {
-      if (req?.kind === 'workspace') {
-        store.load(true).catch(() => {});
-        setDraft(snap.config.workspaces?.[req.workspaceId]?.selection ?? null);
-        setSaving(false);
-        setSaveError(null);
-      }
-    }, [req?.workspaceId, req?.kind]);
-
-    React.useEffect(() => {
-      if (!req) return undefined;
-      const onKey = (e) => {
-        if (e.key === 'Escape') store.closeModal();
-      };
-      window.addEventListener('keydown', onKey);
-      return () => window.removeEventListener('keydown', onKey);
-    }, [req]);
-
-    if (!req || req.kind !== 'workspace') return null;
-
-    const groups = snap.catalog?.groups || [];
-    const fallbackLabel = describeInheritLabels(snap).workspace;
-
-    async function handleSave() {
-      setSaving(true);
-      setSaveError(null);
-      try {
-        await store.setWorkspaceDefault(req.workspaceId, draft, {
-          path: req.path,
-          title: req.title,
-        });
-        store.closeModal();
-      } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSaving(false);
-      }
-    }
-
-    const content = h(
-      'div',
-      {
-        className: 'dsh-dm-modal-backdrop',
-        onClick: (e) => {
-          if (e.target === e.currentTarget && !saving) store.closeModal();
-        },
-      },
-      h(
-        'div',
-        { className: 'dsh-dm-modal', role: 'dialog', 'aria-modal': 'true' },
-        h('h3', { className: 'dsh-dm-modal-title' }, `「${req.title || req.workspaceId}」的默认模型`),
-        req.path ? h('p', { className: 'dsh-dm-modal-desc' }, req.path) : null,
-        h(ModelPicker, {
-          value: draft,
-          groups,
-          inheritLabel: fallbackLabel,
-          disabled: saving,
-          onChange: setDraft,
-        }),
-        h(
-          'p',
-          { className: 'dsh-dm-hint', style: { marginTop: '10px' } },
-          '作用于该工作区的新建和空白会话，已有对话的会话不受影响。',
-        ),
-        saveError
-          ? h('div', { className: 'dsh-dm-error', role: 'alert', style: { marginTop: '10px' } }, `保存失败：${saveError}`)
-          : null,
-        h(
-          'div',
-          { className: 'dsh-dm-modal-footer' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-dm-btn',
-              disabled: saving,
-              onClick: () => store.closeModal(),
-            },
-            '取消',
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-dm-btn dsh-dm-btn-primary',
-              disabled: saving,
-              onClick: handleSave,
-            },
-            saving ? '保存中…' : '保存',
-          ),
-        ),
-      ),
-    );
-
-    return ReactDOM.createPortal(content, document.body);
   };
 }

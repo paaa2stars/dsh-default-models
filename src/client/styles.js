@@ -72,6 +72,24 @@ const CSS_TEXT = `
   border-bottom: none;
 }
 
+/* The workspace row that the Workspace menu pointed out (settings-panel.js), for as long as
+   REVEAL_FLASH_MS there. */
+.dsh-dm-row-flash {
+  animation: dsh-dm-row-flash 2.4s ease-out;
+  border-radius: var(--dsw-radius-md, 10px);
+}
+
+@keyframes dsh-dm-row-flash {
+  0%,
+  35% {
+    background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+  }
+
+  100% {
+    background: transparent;
+  }
+}
+
 .dsh-dm-label-col {
   min-width: 160px;
   flex: 1 1 220px;
@@ -313,49 +331,6 @@ const CSS_TEXT = `
   font-size: 12.5px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary, inherit);
-}
-
-/* Modal */
-.dsh-dm-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.dsh-dm-modal {
-  width: 100%;
-  max-width: 440px;
-  padding: 18px 20px;
-  border-radius: var(--dsw-radius-xl, 14px);
-  background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-1, #1e1e1e));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
-  color: var(--dsw-alias-label-primary, inherit);
-}
-
-.dsh-dm-modal-title {
-  margin: 0 0 4px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.dsh-dm-modal-desc {
-  margin: 0 0 14px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary, #888);
-  word-break: break-all;
-}
-
-.dsh-dm-modal-footer {
-  margin-top: 16px;
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 /* Levels of the workspace 「默认模型」 menu row (workspace-menu.js). The geometry of a native

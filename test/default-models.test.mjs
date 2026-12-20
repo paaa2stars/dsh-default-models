@@ -20,6 +20,8 @@ import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
 import { describeInheritLabels } from '../src/client/api.js';
 import { createSchedulePortalComponent } from '../src/client/schedule-portal.js';
 import { buildWorkspaceCascade, createWorkspaceMenuEntry } from '../src/client/workspace-menu.js';
+import { SECTION_LABEL, openDefaultModelsSettings } from '../src/client/settings-link.js';
+import { createSettingsPanelComponent } from '../src/client/settings-panel.js';
 
 // --- Helpers for mocking Cordis host context & HTTP req/res ---
 
@@ -995,7 +997,10 @@ function loadBuiltClient({ fetchImpl, React } = {}) {
 
 test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
   const { clientCode, registeredSlots, registeredMenus } = loadBuiltClient();
-  assert.ok(registeredSlots.some((s) => s.name === 'settings.section' && s.id === 'default-models'));
+  // The section's label is what the Workspace menu looks for in the settings navigation.
+  const section = registeredSlots.find((s) => s.name === 'settings.section' && s.id === 'default-models');
+  assert.ok(section);
+  assert.equal(section.label(), '默认模型');
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section.icon' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
   // The workspace menu row draws its own levels, so it is a content row of the host menu
@@ -1005,6 +1010,11 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   assert.equal(typeof entry.Component, 'function');
   assert.equal(registeredMenus.length, 0, 'a nested contribution renders as rows that do nothing');
   assert.ok(clientCode.includes("require('@deepseek-ai/dsh-client-ui-primitives/client')"));
+  // The menu cascades to reasoning effort and opens the settings page, so it needs no dialog.
+  for (const gone of ['dsh-dm-modal', 'createWorkspaceModalComponent', '更多设置']) {
+    assert.ok(!clientCode.includes(gone), `client bundle should no longer contain ${gone}`);
+  }
+  assert.ok(clientCode.includes('在设置中打开…'));
   // Terminology consistency checks across built client bundle
   assert.ok(clientCode.includes('供应商默认'), 'client copy should translate provider as 供应商');
   assert.ok(!clientCode.includes('服务商'), 'client copy should not mix 服务商');
@@ -1107,14 +1117,14 @@ test('workspace cascade rows lead each model to its efforts, starting with the d
       ['Plain Chat', false, false, undefined],
       ['GLM-5.4', true, true, [['默认思考强度', false], ['Low', false], ['High', false], ['Max', true]]],
       ['Gemini Neon (Magpie)', false, false, [['默认思考强度', false], ['Low', false]]],
-      ['更多设置…', true, false, undefined],
+      ['在设置中打开…', true, false, undefined],
     ],
   );
   assert.deepEqual(rows[2].selection, { provider: 'antigravity', model: 'plain-chat' });
   assert.deepEqual(rows[3].selection, { provider: 'magpie', model: 'zhipu/glm-5.4' });
   assert.deepEqual(rows[3].efforts[0].selection, { provider: 'magpie', model: 'zhipu/glm-5.4' });
   assert.deepEqual(rows[3].efforts[3].selection, selection);
-  assert.equal(rows[5].configure, true);
+  assert.equal(rows[5].settings, true);
 
   // Following the global default is the selected row while the workspace has no rule.
   const inherit = buildWorkspaceCascade(menuState(null), { workspaceId: 'ws-1' });
@@ -1511,7 +1521,7 @@ function openWorkspaceMenuRow({ selection = null, failSave = false } = {}) {
   const { React, mount } = createTreeReact();
   const store = {
     saves: [],
-    modal: undefined,
+    reveals: [],
     subscribe: () => () => {},
     getSnapshot: () => ({ ...menuState(selection), failSave }),
     load: async () => {},
@@ -1519,14 +1529,18 @@ function openWorkspaceMenuRow({ selection = null, failSave = false } = {}) {
       store.saves.push({ workspaceId, selection: picked, meta });
       return failSave ? Promise.reject(new Error('save failed')) : Promise.resolve({});
     },
-    openModal: (request) => {
-      store.modal = request;
+    requestReveal: (workspaceId) => {
+      store.reveals.push(workspaceId);
     },
   };
   const notices = [];
-  const events = { dismissed: 0 };
+  const events = { dismissed: 0, opened: 0 };
   const WorkspaceDefaultModelRow = createWorkspaceMenuEntry(React, createMenuPrimitives(React.createElement), store, {
     notify: (text) => notices.push(text),
+    openSettings: () => {
+      events.opened += 1;
+      return !events.failOpen;
+    },
   });
   const element = React.createElement(WorkspaceDefaultModelRow, {
     target: { kind: 'workspace', value: { workspaceId: 'ws-1', displayTitle: 'alpha' } },
@@ -1584,7 +1598,7 @@ test('workspace menu row opens its first level on hover, focus and click, and cl
       'Plain Chat',
       'GLM-5.4',
       'Gemini Neon (Magpie)',
-      '更多设置…',
+      '在设置中打开…',
     ]);
     // Models with reasoning efforts open a level; the current model carries the check.
     assert.deepEqual(
@@ -1592,7 +1606,7 @@ test('workspace menu row opens its first level on hover, focus and click, and cl
       ['Gemini Neon (Antigravity)', 'GLM-5.4', 'Gemini Neon (Magpie)'],
     );
     assert.deepEqual(menu.leadingChecksOf(level).map((button) => button.textContent), ['GLM-5.4']);
-    // A block per provider, and one before 更多设置….
+    // A block per provider, and one before 在设置中打开….
     assert.equal(menu.separatorsOf(level).length, 3);
 
     // Leaving the row closes the level after the grace period.
@@ -1688,15 +1702,16 @@ test('workspace menu row cascades model › reasoning effort and saves what was 
     );
     assert.equal(menu.events.dismissed, 4);
 
-    // 更多设置… opens the window and closes the menu.
-    menu.row('更多设置…', level).click();
-    assert.deepEqual(menu.store.modal, {
-      kind: 'workspace',
-      workspaceId: 'ws-1',
-      title: 'alpha',
-      path: '/repos/alpha',
-    });
+    // 在设置中打开… asks the settings page to show this workspace, opens it, and closes the menu.
+    menu.row('在设置中打开…', level).click();
+    assert.deepEqual(menu.store.reveals, ['ws-1']);
+    assert.equal(menu.events.opened, 1);
     assert.equal(menu.events.dismissed, 5);
+    // When the settings panel cannot be opened, the pick says so instead of asking for the row.
+    menu.events.failOpen = true;
+    menu.row('在设置中打开…', level).click();
+    assert.deepEqual(menu.store.reveals, ['ws-1']);
+    assert.deepEqual(menu.notices, ['没能打开设置，请从侧栏打开「设置 → 默认模型」']);
   } finally {
     menu.restore();
   }
@@ -1763,6 +1778,197 @@ test('workspace menu levels walk with the arrow keys as native submenus do', () 
     assert.equal(menu.focused, entry);
   } finally {
     menu.restore();
+  }
+});
+
+// --- Opening the settings page (settings-link.js) ---
+
+/**
+ * `document` and animation frames for `openDefaultModelsSettings`: a settings navigation that
+ * lists its rows from frame `rowsOnFrame` on, and the trigger button the shell would show.
+ */
+function installSettingsDom({ rowsOnFrame = 0, trigger = null } = {}) {
+  const saved = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
+  const frames = [];
+  const clicked = [];
+  const row = (label) => ({ textContent: label, click: () => clicked.push(label) });
+  let frame = 0;
+  globalThis.requestAnimationFrame = (callback) => {
+    frames.push(callback);
+  };
+  globalThis.document = {
+    querySelectorAll: (selector) =>
+      selector === 'nav button' && frame >= rowsOnFrame ? [row('通用'), row(SECTION_LABEL)] : [],
+    querySelector: () => trigger,
+  };
+  return {
+    clicked,
+    /** Run `count` animation frames, including the ones asked for while they run. */
+    tick(count = 1) {
+      for (let i = 0; i < count; i += 1) {
+        frame += 1;
+        for (const callback of frames.splice(0)) callback();
+      }
+    },
+    restore() {
+      globalThis.document = saved.document;
+      globalThis.requestAnimationFrame = saved.requestAnimationFrame;
+    },
+  };
+}
+
+test('opening the settings page runs the shell command, then chooses this section once listed', async (t) => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const dom = installSettingsDom({ rowsOnFrame: 2 });
+  const invoked = [];
+  let opened;
+  try {
+    opened = openDefaultModelsSettings({
+      get: (name) =>
+        name === 'shortcuts' && { registry: { invoke: (id, context) => invoked.push([id, context]) } },
+    });
+    assert.equal(opened, true);
+    assert.deepEqual(invoked, [['settings.open', { modal: null, region: 'page', target: null }]]);
+    // The navigation is not on screen yet, so nothing is chosen and later frames are asked for.
+    await dom.tick(1);
+    assert.deepEqual(dom.clicked, []);
+    await dom.tick(2);
+    assert.deepEqual(dom.clicked, [SECTION_LABEL], 'only this section is chosen, once it is listed');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('without the shell command, the settings trigger button at the sidebar foot is clicked', () => {
+  const clicked = [];
+  const dom = installSettingsDom({ trigger: { click: () => clicked.push('trigger') } });
+  let opened;
+  try {
+    opened = openDefaultModelsSettings({ get: () => ({}) });
+    dom.tick(1);
+    assert.equal(opened, true);
+    assert.deepEqual(clicked, ['trigger']);
+    assert.deepEqual(dom.clicked, [SECTION_LABEL]);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('without the shell command or the trigger button, nothing is opened and the caller is told', () => {
+  const dom = installSettingsDom();
+  try {
+    assert.equal(openDefaultModelsSettings({ get: () => ({}) }), false);
+    dom.tick(3);
+    assert.deepEqual(dom.clicked, []);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('the section is left alone when the settings navigation never shows up', async (t) => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const dom = installSettingsDom({ rowsOnFrame: Infinity });
+  const invoked = [];
+  try {
+    openDefaultModelsSettings({ get: () => ({ registry: { invoke: (id) => invoked.push(id) } }) });
+    await dom.tick(3);
+    // The wait is over: no further frame is asked for.
+    clock = 2000;
+    await dom.tick(1);
+    await dom.tick(1);
+    assert.deepEqual(invoked, ['settings.open']);
+    assert.deepEqual(dom.clicked, []);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('the settings page lists every workspace and points out the one the menu asked for', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const React = createFakeReact();
+  let state = {
+    status: 'ready',
+    savingKey: null,
+    revealRequest: 'ws-1',
+    workspaces: [
+      { id: 'ws-1', title: 'alpha', path: '/repos/alpha' },
+      { id: 'ws-2', title: 'beta', path: '/repos/beta' },
+    ],
+    schedules: [],
+    catalog: { groups: [] },
+    hostDefault: null,
+    adapterDefaultEfforts: {},
+    config: {
+      version: 1,
+      globalDefault: { enabled: false, selection: null },
+      scheduleDefault: { selection: null },
+      workspaces: {},
+      schedules: {},
+      modelReasoningDefaults: {},
+    },
+  };
+  const store = {
+    subscribe: () => () => {},
+    getSnapshot: () => state,
+    load: async () => {},
+    setWorkspaceDefault: async () => {},
+    setGlobalDefault: async () => {},
+    setScheduleDefault: async () => {},
+    setScheduleTaskDefault: async () => {},
+    setModelReasoningDefault: async () => {},
+    clearReveal: () => {
+      state = { ...state, revealRequest: null };
+    },
+  };
+  const scrolled = [];
+  const rowOf = (id) => ({
+    getAttribute: (name) => (name === 'data-dsh-dm-workspace-row' ? id : null),
+    scrollIntoView: (options) => scrolled.push([id, options]),
+  });
+  const page = {
+    querySelectorAll: (selector) => (selector === '[data-dsh-dm-workspace-row]' ? [rowOf('ws-1'), rowOf('ws-2')] : []),
+  };
+  const Page = createSettingsPanelComponent(React, store, () => null);
+  /** Every element of the rendered tree, in order; children may nest as arrays. */
+  function* elements(node) {
+    if (Array.isArray(node)) {
+      for (const child of node) yield* elements(child);
+    } else if (node && typeof node === 'object') {
+      yield node;
+      yield* elements(node.props?.children ?? []);
+    }
+  }
+  const workspaceRows = (tree) => [...elements(tree)].filter((node) => node.props?.['data-dsh-dm-workspace-row']);
+  try {
+    // No workspace is customized, so the folded page lists none of them.
+    let tree = React.__render(Page);
+    assert.deepEqual(workspaceRows(tree), []);
+    // The page's element arrives through its ref, as it does on mounting.
+    [...elements(tree)].find((node) => node.props?.ref).props.ref.current = page;
+
+    tree = React.__render(Page);
+    assert.deepEqual(
+      workspaceRows(tree).map((node) => node.props['data-dsh-dm-workspace-row']),
+      ['ws-1', 'ws-2'],
+    );
+    assert.deepEqual(scrolled, [['ws-1', { block: 'center' }]]);
+    assert.equal(state.revealRequest, null, 'the request is spent once the row was shown');
+
+    tree = React.__render(Page);
+    assert.deepEqual(
+      workspaceRows(tree).map((node) => node.props.className),
+      ['dsh-dm-row dsh-dm-row-flash', 'dsh-dm-row'],
+    );
+    t.mock.timers.tick(2400);
+    tree = React.__render(Page);
+    assert.deepEqual(
+      workspaceRows(tree).map((node) => node.props.className),
+      ['dsh-dm-row', 'dsh-dm-row'],
+    );
+  } finally {
+    React.__runEffectCleanup();
   }
 });
 

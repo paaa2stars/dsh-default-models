@@ -5,14 +5,15 @@
  *   1. Standalone `settings.section` page ("设置 → 默认模型") for the global default, schedule
  *      default, per-workspace / per-schedule overrides and per-model reasoning defaults.
  *   2. A 「默认模型」 row in the Workspace `...` / right-click menu (`contextMenu.content`) that
- *      cascades 默认模型 › 模型 › 思考强度 and saves the pick.
+ *      cascades 默认模型 › 模型 › 思考强度 and saves the pick, and opens this plugin's settings page.
  *   3. Lightweight Portal overlay inside `[data-testid="task-manager-page"]` ("自动化任务")
- *      plus the Workspace detail modal host mounted in `shell.overlay`.
+ *      mounted in `shell.overlay`.
  */
 
 import { createClientStore } from './api.js';
 import { ensureStyles } from './styles.js';
-import { createModelPickerComponent, createWorkspaceModalComponent } from './model-picker.js';
+import { SECTION_LABEL } from './settings-link.js';
+import { createModelPickerComponent } from './model-picker.js';
 import { mountWorkspaceMenu } from './workspace-menu.js';
 import { createSchedulePortalComponent } from './schedule-portal.js';
 import { createSettingsPanelComponent } from './settings-panel.js';
@@ -32,7 +33,6 @@ export function createClientPlugin(React, ReactDOM, Primitives) {
       const store = createClientStore(ctx);
       const ModelPicker = createModelPickerComponent(React);
       const SettingsPanel = createSettingsPanelComponent(React, store, ModelPicker);
-      const WorkspaceModal = createWorkspaceModalComponent(React, ReactDOM, store, ModelPicker);
       const SchedulePortalHost = createSchedulePortalComponent(React, ReactDOM, store, ModelPicker);
 
       // Kick off an initial non-blocking load so context menus have fresh data ready.
@@ -73,27 +73,20 @@ export function createClientPlugin(React, ReactDOM, Primitives) {
               name: 'settings.section',
               id: 'default-models',
               order: 12,
-              label: () => '默认模型',
+              label: () => SECTION_LABEL,
             },
             SettingsPanel,
           ),
         );
 
-        // Mount global overlay host (Workspace modal + Schedule page Portal observer).
+        // Mount global overlay host (Schedule page Portal observer).
         scope.slots.inject('shell.overlay', () =>
           scope.slots.register(
             {
               name: 'shell.overlay',
               id: 'dsh-default-models.overlay',
             },
-            function DefaultModelsOverlay() {
-              return React.createElement(
-                React.Fragment,
-                null,
-                React.createElement(WorkspaceModal, null),
-                React.createElement(SchedulePortalHost, null),
-              );
-            },
+            SchedulePortalHost,
           ),
         );
       });
