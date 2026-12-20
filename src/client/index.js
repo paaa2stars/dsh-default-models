@@ -4,7 +4,8 @@
  * Mounts three UI integrations:
  *   1. Standalone `settings.section` page ("设置 → 默认模型") for the global default, schedule
  *      default, per-workspace / per-schedule overrides and per-model reasoning defaults.
- *   2. Official `contextMenus` (`target: 'workspace'`) for per-workspace default model selection.
+ *   2. Official `contextMenus` (`target: 'workspace'`) that picks a workspace's default model and
+ *      reasoning effort in one go.
  *   3. Lightweight Portal overlay inside `[data-testid="task-manager-page"]` ("自动化任务")
  *      plus the Workspace detail modal host mounted in `shell.overlay`.
  */

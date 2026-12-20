@@ -119,7 +119,7 @@ export function createModelPickerComponent(React) {
 }
 
 /**
- * Modal overlay used by the Workspace context menu's "更多设置（含思考强度）…" action.
+ * Modal overlay used by the Workspace context menu's "更多设置…" action.
  */
 export function createWorkspaceModalComponent(React, ReactDOM, store, ModelPicker) {
   const h = React.createElement;

@@ -920,10 +920,14 @@ test('package metadata is ready for npm and DSH plugin manager display', () => {
   assert.ok(!/<(style|script|text|image|foreignObject)\b/.test(icon), 'icon must be self-contained geometry');
 });
 
-test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
+/**
+ * Load the built client bundle the way the DSH page does and apply it to a mock Client
+ * context. `fetchImpl` stands in for the plugin API; `React` defaults to inert elements.
+ */
+function loadBuiltClient({ fetchImpl, React } = {}) {
   const clientCode = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
   let registered = null;
-  const sandbox = {
+  vm.runInNewContext(clientCode, {
     window: {
       __ModuleLoader__: {
         load(entry) {
@@ -937,15 +941,14 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
       createElement: () => ({ id: '', textContent: '', remove() {} }),
       head: { appendChild() {} },
     },
-    fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    fetch: fetchImpl ?? (async () => ({ ok: true, json: async () => ({ ok: true }) })),
     URL,
-  };
-  vm.runInNewContext(clientCode, sandbox);
+  });
   assert.ok(registered, 'client.js should register via window.__ModuleLoader__.load');
   assert.equal(registered.id, 'dsh-default-models');
 
   const plugin = registered.factory((id) => {
-    if (id === 'react') return { createElement: () => null, Fragment: Symbol('Fragment') };
+    if (id === 'react') return React ?? { createElement: () => null, Fragment: Symbol('Fragment') };
     if (id === 'react-dom') return { createPortal: (x) => x };
     throw new Error(`Unexpected require: ${id}`);
   });
@@ -968,8 +971,8 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
           inject(slotName, fn) {
             fn();
           },
-          register(meta) {
-            registeredSlots.push(meta);
+          register(meta, Component) {
+            registeredSlots.push({ ...meta, Component });
             return () => {};
           },
         },
@@ -985,6 +988,11 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   };
 
   plugin.apply(mockClientCtx);
+  return { clientCode, registeredSlots, registeredMenus };
+}
+
+test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
+  const { clientCode, registeredSlots, registeredMenus } = loadBuiltClient();
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section.icon' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
@@ -1003,6 +1011,266 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
   // The row's picker already shows the chosen model, so a 「已自定义」 badge is pure repetition.
   assert.ok(!clientCode.includes("'已自定义')"), 'client should not render a redundant 已自定义 badge');
   assert.ok(!clientCode.includes('不指定（由供应商决定）'), 'client should not offer the redundant 不指定 option');
+  // The workspace menu offers reasoning effort itself, and marks selection with a drawn check.
+  assert.ok(!clientCode.includes('含思考强度'), 'workspace menu copy should not point reasoning effort to another window');
+  assert.ok(!clientCode.includes("'✓ '"), 'menu selection should be marked by the check icon, not a text prefix');
+});
+
+// --- Workspace menu (workspace-menu.js) ---
+
+/** Two providers, a model name they share, one model without reasoning efforts. */
+const MENU_CATALOG = {
+  groups: [
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini Neon',
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+            ],
+          },
+        },
+        { id: 'plain-chat', name: 'Plain Chat' },
+      ],
+    },
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      models: [
+        {
+          id: 'zhipu/glm-5.4',
+          name: 'GLM-5.4',
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
+        },
+        {
+          id: 'mirror/gemini-4-neon',
+          name: 'Gemini Neon',
+          reasoning: { efforts: [{ id: 'low', name: 'Low' }] },
+        },
+      ],
+    },
+  ],
+};
+
+const MARK = { blank: 'default-models.blank', check: 'default-models.check', dot: 'default-models.dot' };
+
+/** State with one rule for the workspace the menu is opened on. */
+function menuState(selection) {
+  return {
+    pluginVersion: '0.0.0-test',
+    config: {
+      version: 1,
+      globalDefault: { enabled: false, selection: null },
+      scheduleDefault: { selection: null },
+      workspaces: selection ? { 'ws-1': { path: '/repos/alpha', title: 'alpha', selection } } : {},
+      schedules: {},
+      modelReasoningDefaults: {},
+    },
+    hostDefault: null,
+    workspaces: [{ id: 'ws-1', title: 'alpha', path: '/repos/alpha' }],
+    schedules: [],
+    catalog: MENU_CATALOG,
+    adapterDefaultEfforts: {},
+  };
+}
+
+/** `[label, mark key, true?]` for each row of the 「默认模型」 submenu; `true` starts a block. */
+function outline(items) {
+  // Built in this realm: deepStrictEqual compares the prototypes of arrays made in the vm sandbox.
+  return Array.from(items[0].children, (child) => [
+    child.label,
+    child.icon.key,
+    ...(child.separatorBefore ? [true] : []),
+  ]);
+}
+
+/**
+ * Serve `state` from the plugin API, record every write, and resolve the workspace menu
+ * once the client store has loaded.
+ */
+async function openWorkspaceMenu({ state, React } = {}) {
+  const posts = [];
+  const { registeredSlots, registeredMenus } = loadBuiltClient({
+    React,
+    fetchImpl: async (url, options = {}) => {
+      if ((options.method ?? 'GET').toUpperCase() === 'POST') {
+        posts.push(JSON.parse(options.body));
+        return { ok: true, json: async () => ({ ok: true, config: state.config }) };
+      }
+      return { ok: true, json: async () => ({ ok: true, ...state }) };
+    },
+  });
+  const wsMenu = registeredMenus.find((m) => m.target === 'workspace' && m.id === 'default-models.workspace');
+  const target = { workspaceId: 'ws-1', displayTitle: 'alpha' };
+  let items = wsMenu.resolve(target);
+  // Before the store loads, the submenu holds only 「跟随全局默认」 and 「更多设置…」.
+  for (let i = 0; i < 40 && items[0].children.length <= 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    items = wsMenu.resolve(target);
+  }
+  return { items, posts, registeredSlots };
+}
+
+test('workspace menu picks a workspace default model and reasoning effort in one row', async () => {
+  const { items, posts, registeredSlots } = await openWorkspaceMenu({
+    state: menuState({ provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' }),
+  });
+
+  assert.equal(items[0].label, '默认模型 · GLM-5.4 · Max');
+  // The current model leads. Its model row means the default reasoning effort; each
+  // The selection names Max, so the model row itself is not the selected one.
+  assert.deepEqual(outline(items), [
+    ['跟随全局默认', MARK.blank],
+    ['GLM-5.4', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['High', MARK.dot],
+    ['Max', MARK.check],
+    ['Gemini Neon (Antigravity)', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['High', MARK.dot],
+    ['Plain Chat', MARK.blank, true],
+    ['Gemini Neon (Magpie)', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['更多设置…', MARK.blank, true],
+  ]);
+
+  // Every row has its own id and draws a mark the plugin registered.
+  const marks = new Set(
+    registeredSlots.filter((s) => s.name === 'contextMenu.icon').map((s) => s.key),
+  );
+  const actions = [items[0], ...items[0].children];
+  assert.equal(new Set(actions.map((action) => action.id)).size, actions.length);
+  for (const action of actions) {
+    assert.ok(marks.has(action.icon.key), `「${action.label}」 should draw a registered mark`);
+  }
+
+  const children = items[0].children;
+  await children[2].run();
+  await children[1].run();
+  await children[0].run();
+  assert.deepEqual(
+    posts.map((body) => body.selection),
+    [
+      { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'low' },
+      { provider: 'magpie', model: 'zhipu/glm-5.4' },
+      null,
+    ],
+  );
+  assert.equal(posts[0].workspaceId, 'ws-1');
+  assert.equal(posts[0].title, 'alpha');
+  assert.equal(posts[0].path, '/repos/alpha');
+
+  // A rejected save reaches the menu, which reports it instead of closing silently.
+  for (const child of children.slice(0, -1)) assert.equal(child.failureLabel, '设置工作区默认模型失败');
+});
+
+test('workspace menu marks 跟随全局默认 and keeps catalog order while nothing is selected', async () => {
+  const { items } = await openWorkspaceMenu({ state: menuState(null) });
+  assert.equal(items[0].label, '默认模型 · 跟随全局');
+  assert.deepEqual(outline(items), [
+    ['跟随全局默认', MARK.check],
+    ['Gemini Neon (Antigravity)', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['High', MARK.dot],
+    ['Plain Chat', MARK.blank, true],
+    ['GLM-5.4', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['High', MARK.dot],
+    ['Max', MARK.dot],
+    ['Gemini Neon (Magpie)', MARK.blank, true],
+    ['Low', MARK.dot],
+    ['更多设置…', MARK.blank, true],
+  ]);
+});
+
+test('workspace menu lists every effort up to 60 rows, then only those of the current model', async () => {
+  /** One provider offering `count` models that share `effortCount` reasoning efforts. */
+  const wideCatalog = (count, effortCount) => ({
+    groups: [
+      {
+        id: 'p',
+        name: 'P',
+        models: Array.from({ length: count }, (_, i) => ({
+          id: `m${i}`,
+          name: `M${i}`,
+          reasoning: {
+            efforts: Array.from({ length: effortCount }, (_, e) => ({ id: `e${e}`, name: `E${e}` })),
+          },
+        })),
+      },
+    ],
+  });
+  const selection = { provider: 'p', model: 'm5', reasoningEffort: 'e1' };
+  const effortRows = ['E0', 'E1', 'E2', 'E3'].map((name) => [name, MARK.dot]);
+  effortRows[1][1] = MARK.check;
+  const otherModels = (count) =>
+    Array.from({ length: count }, (_, i) => `M${i}`).filter((name) => name !== 'M5');
+
+  // 12 models × (1 model row + 4 effort rows) = 60 rows: still fully expanded.
+  const full = await openWorkspaceMenu({
+    state: { ...menuState(selection), catalog: wideCatalog(12, 4) },
+  });
+  const expanded = [['跟随全局默认', MARK.blank]];
+  for (const name of ['M5', ...otherModels(12)]) {
+    // The current selection names effort E1, so the model row itself is not selected.
+    expanded.push([name, MARK.blank, true]);
+    for (const effort of ['E0', 'E1', 'E2', 'E3']) {
+      // Only the current model has a selected effort.
+      expanded.push([effort, name === 'M5' && effort === 'E1' ? MARK.check : MARK.dot]);
+    }
+  }
+  expanded.push(['更多设置…', MARK.blank, true]);
+  assert.deepEqual(outline(full.items), expanded);
+
+  // One model more: the other models keep a single row in one block.
+  const compact = await openWorkspaceMenu({
+    state: { ...menuState(selection), catalog: wideCatalog(13, 4) },
+  });
+  assert.deepEqual(outline(compact.items), [
+    ['跟随全局默认', MARK.blank],
+    ['M5', MARK.blank, true],
+    ...effortRows,
+    ...otherModels(13).map((name, i) => [name, MARK.blank, ...(i === 0 ? [true] : [])]),
+    ['更多设置…', MARK.blank, true],
+  ]);
+});
+
+test('workspace menu marks reuse the native menu check artwork', () => {
+  const treeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    Fragment: Symbol('Fragment'),
+  };
+  const { registeredSlots } = loadBuiltClient({ React: treeReact });
+  const mark = (key) =>
+    registeredSlots.find((s) => s.name === 'contextMenu.icon' && s.key === key).Component();
+
+  const check = mark(MARK.check);
+  assert.equal(check.type, 'svg');
+  assert.equal(check.props.strokeWidth, 1);
+  assert.deepEqual(
+    check.children.map((node) => node.type),
+    ['path'],
+  );
+  assert.equal(
+    check.children[0].props.d,
+    'M2.25 8.5L5.49732 11.7473C5.90519 12.1552 6.57263 12.1344 6.95426 11.7018L13.75 4',
+  );
+  assert.deepEqual(
+    mark(MARK.dot).children.map((node) => node.type),
+    ['circle'],
+  );
+  assert.deepEqual(mark(MARK.blank).children, []);
 });
 
 test('describeInheritLabels reflects fallback chain consistently', () => {
