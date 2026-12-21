@@ -3,12 +3,14 @@
  *
  * Responsibilities:
  *   1. Pin/lock global `agentDefaultModel` so ad-hoc session switches do not overwrite it.
- *   2. Apply workspace/global default model on `agent/created` for fresh blank sessions.
+ *   2. Apply workspace/global default model on `agent/created` for sessions that have sent no
+ *      request: fresh ones, and blank ones reopened later that still carry the default this
+ *      plugin gave them. A model picked by hand is never touched.
  *      A session belongs to exactly one workspace (the one owning its directory, else the
  *      closest registered one above it) and never inherits a workspace rule from above.
  *   3. Apply schedule task / schedule default model on `schedule/resolve-agent` and
  *      `agent/inbox/inserted` (when `message.source.kind === 'schedule'`).
- *   4. Keep live untouched blank sessions synced when workspace/global defaults change.
+ *   4. Keep live blank sessions synced when workspace/global defaults change.
  */
 
 import { readFileSync } from 'node:fs';
@@ -17,6 +19,7 @@ import {
   normalizePathKey,
   normalizeSelection,
   sameSelection,
+  selectionKey,
 } from '../shared/schema.js';
 import { resolveCandidates } from '../shared/resolver.js';
 import {
@@ -26,6 +29,9 @@ import {
 } from './schedule-match.js';
 
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+
+/** Sessions remembered as following a default; abandoned ones leave oldest first. */
+const MAX_TRACKED_SESSIONS = 500;
 
 /**
  * How a session directory relates to the registered workspaces.
@@ -65,8 +71,8 @@ export class DefaultModelsController {
     this.adapterDefaultEfforts = new Map();
     /** @type {Map<string, any>} */
     this.liveAgents = new Map();
-    /** @type {Set<string>} */
-    this.userTouchedSessions = new Set();
+    /** @type {number} */
+    this.maxTrackedSessions = MAX_TRACKED_SESSIONS;
     /** @type {Map<string, number>} */
     this.recentlyAppliedScheduleAt = new Map();
   }
@@ -158,8 +164,7 @@ export class DefaultModelsController {
 
       if (agent.session?.header?.origin === 'subagent') return;
 
-      const isBlank = this.isBlankSession(agent);
-      if (!isBlank) return;
+      if (!this.followsDefaults(agent)) return;
 
       const cwd = this.getAgentCwd(agent);
       const workspaceContext = await this.resolveWorkspaceContext(cwd);
@@ -181,7 +186,6 @@ export class DefaultModelsController {
     ctx.on('agent/disposed', ({ agent }) => {
       if (agent?.id) {
         this.liveAgents.delete(agent.id);
-        this.userTouchedSessions.delete(agent.id);
         this.recentlyAppliedScheduleAt.delete(agent.id);
       }
     });
@@ -199,14 +203,14 @@ export class DefaultModelsController {
         .map((t) => t?.record?.id ?? t?.id)
         .filter((id) => typeof id === 'string' && id.length > 0);
 
-      const isBlank = this.isBlankSession(agent);
+      // A session that stopped following the defaults only switches for a schedule-specific rule.
+      const requireScheduleRule = !this.followsDefaults(agent);
       await this.applyResolvedModel(agent, {
         isSchedule: true,
         taskIds,
         cwd,
         workspaceContext,
-        // For reused existing sessions, only override if a schedule-specific rule is configured.
-        requireScheduleRule: !isBlank,
+        requireScheduleRule,
       });
       this.recentlyAppliedScheduleAt.set(agent.id, Date.now());
       return agent;
@@ -217,7 +221,7 @@ export class DefaultModelsController {
       if (!agent || !message || message.source?.kind !== 'schedule') return;
       const taskIds = extractScheduleIdsFromMessage(message);
       const cwd = this.getAgentCwd(agent);
-      const isBlank = this.isBlankSession(agent);
+      const follows = this.followsDefaults(agent);
       const cfg = this.store.getSnapshot();
       const workspaceContext = this.resolveWorkspaceContextSync(cwd);
       const candidates = resolveCandidates(cfg, {
@@ -227,13 +231,14 @@ export class DefaultModelsController {
         ...workspaceContext,
       });
 
-      const chosen = !isBlank
+      const chosen = !follows
         ? candidates.find((c) => c.source === 'schedule-task' || c.source === 'schedule-default')
         : candidates[0];
 
       if (!chosen) return;
       try {
         agent.model?.select?.(chosen.selection);
+        void this.rememberAppliedDefault(agent.id, chosen.selection);
       } catch (err) {
         this.logWarn(`failed to select schedule model synchronously on inbox insert: ${String(err)}`);
       }
@@ -241,16 +246,31 @@ export class DefaultModelsController {
   }
 
   /**
-   * Check whether an agent's session is still blank (no prior model selection or LLM request).
+   * Whether a session still follows the defaults: it has sent no request, and the model it
+   * records is the one this plugin applied to it. A blank session reopened after a default
+   * changed, or after the Host restarted, therefore picks the current default up again, while
+   * a model picked by hand in a blank session stays. A session with no remembered default
+   * predates that bookkeeping and can only hold an old default.
+   * A started session never follows, and is no longer remembered.
    * @param {any} agent
    */
-  isBlankSession(agent) {
-    try {
-      const recorded = agent?.model?.recordedSelection?.();
-      const reqHeader = agent?.session?.requestHeader?.();
-      return recorded === null && reqHeader === undefined;
-    } catch {
+  followsDefaults(agent) {
+    if (!this.hasNoCompletedOrStartedRequests(agent)) {
+      void this.forgetAppliedDefault(agent.id);
       return false;
+    }
+    const recorded = selectionKey(this.recordedSelection(agent));
+    if (!recorded) return true;
+    const applied = this.store.getSnapshot().appliedDefaults?.[agent.id];
+    return applied === undefined || applied === recorded;
+  }
+
+  /** @param {any} agent */
+  recordedSelection(agent) {
+    try {
+      return agent?.model?.recordedSelection?.() ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -385,11 +405,13 @@ export class DefaultModelsController {
         this.logDebug(
           `applied ${candidate.source} default (${candidate.selection.provider}/${candidate.selection.model}) to session ${agent.id}`,
         );
+        await this.rememberAppliedDefault(agent.id, candidate.selection);
         return candidate;
       } catch (err) {
         this.logWarn(`failed to apply model ${candidate.selection.provider}/${candidate.selection.model}: ${String(err)}`);
       }
     }
+    await this.forgetAppliedDefault(agent.id);
     return null;
   }
 
@@ -414,13 +436,49 @@ export class DefaultModelsController {
   }
 
   /**
+   * Remember the default a blank session received, so a later reopen can tell it from a model
+   * picked by hand. Best effort: a lost entry only means that session keeps its recorded model.
+   * @param {string} sessionId
+   * @param {{ provider: string, model: string, reasoningEffort?: string }} selection
+   */
+  rememberAppliedDefault(sessionId, selection) {
+    return this.updateAppliedDefaults((applied) => {
+      delete applied[sessionId];
+      applied[sessionId] = selectionKey(selection);
+      // Only blank sessions need an entry, so abandoned ones leave oldest first.
+      const stale = Object.keys(applied).slice(0, Math.max(0, Object.keys(applied).length - this.maxTrackedSessions));
+      for (const id of stale) delete applied[id];
+    });
+  }
+
+  /** @param {string} sessionId */
+  forgetAppliedDefault(sessionId) {
+    if (this.store.getSnapshot().appliedDefaults?.[sessionId] === undefined) return Promise.resolve();
+    return this.updateAppliedDefaults((applied) => {
+      delete applied[sessionId];
+    });
+  }
+
+  /** @param {(applied: Record<string, string>) => void} change */
+  updateAppliedDefaults(change) {
+    return this.store
+      .update((draft) => {
+        if (!draft.appliedDefaults) draft.appliedDefaults = {};
+        change(draft.appliedDefaults);
+      })
+      .catch((err) => {
+        this.logWarn(`failed to record the default applied to a session: ${String(err)}`);
+      });
+  }
+
+  /**
    * Propagate updated workspace/global defaults to live blank (0-turn) sessions.
-   * Existing sessions that have already executed turns are never touched.
+   * Sessions that have already executed turns, or whose model was picked by hand, are never touched.
    */
   async refreshBlankLiveSessions(targetWorkspaceId) {
     for (const [, agent] of this.liveAgents) {
       if (!agent || agent.session?.header?.origin === 'subagent') continue;
-      if (!this.hasNoCompletedOrStartedRequests(agent)) continue;
+      if (!this.followsDefaults(agent)) continue;
       const cwd = this.getAgentCwd(agent);
       const workspaceContext = await this.resolveWorkspaceContext(cwd);
       // A workspace rule change only concerns the sessions that belong to that workspace.
@@ -436,6 +494,7 @@ export class DefaultModelsController {
         if (hostDef) {
           try {
             agent.model?.select?.(hostDef);
+            await this.rememberAppliedDefault(agent.id, hostDef);
           } catch {
             // Ignore.
           }

@@ -11,6 +11,7 @@ import {
   normalizeConfig,
   normalizeSelection,
   sameSelection,
+  selectionKey,
 } from '../src/shared/schema.js';
 import { matchWorkspaceOverride, resolveCandidates, resolvePrimary } from '../src/shared/resolver.js';
 import { DefaultModelsStore } from '../src/host/store.js';
@@ -611,6 +612,113 @@ test('controller: an uncustomized workspace follows the global default, not the 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('controller: a blank session keeps following the defaults until it starts or a model is picked by hand', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dm-blank-'));
+  try {
+    const store = new DefaultModelsStore(join(dir, 'default-models.json'));
+    const gemini = { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' };
+    const glm = { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'high' };
+    const kimi = { provider: 'magpie', model: 'kimi/k3.1-pro' };
+    const geminiKey = 'antigravity/gemini-4-neon@high';
+    const glmKey = 'magpie/zhipu/glm-5.4@high';
+    await store.update((d) => {
+      d.globalDefault = { enabled: true, selection: { ...gemini } };
+    });
+
+    const ctx = createMockContext({ workspaces: [{ id: 'ws-web', path: '/users/me/repos/web', title: 'web' }] });
+    const controller = new DefaultModelsController(ctx, store);
+    controller.mount();
+    const handler = createApiHandler(controller, store);
+    const cwd = '/users/me/repos/web';
+    const remembered = () => store.getSnapshot().appliedDefaults;
+
+    // 1. A new session gets the global default, which is remembered as the one it follows.
+    const live = createMockAgent({ id: 'sess-live', cwd });
+    const gone = createMockAgent({ id: 'sess-gone', cwd });
+    await ctx.emitSerial('agent/created', { agent: live, source: 'create' });
+    await ctx.emitSerial('agent/created', { agent: gone, source: 'create' });
+    assert.deepEqual(live.model.current(), gemini);
+    assert.deepEqual(remembered(), { 'sess-live': geminiKey, 'sess-gone': geminiKey });
+
+    // 2. `gone` leaves the Host (as after a restart) before the global default changes; `live` stays.
+    await ctx.emitSerial('agent/disposed', { agent: gone });
+    const changed = await invokeHandler(handler, 'POST', '/global', { enabled: true, selection: glm });
+    assert.equal(changed.status, 200);
+    assert.deepEqual(live.model.current(), glm);
+    assert.deepEqual(remembered(), { 'sess-live': glmKey, 'sess-gone': geminiKey });
+
+    // 3. Reopened from its log, `gone` still holds the old default, and picks the new one up.
+    const reopened = createMockAgent({ id: 'sess-gone', cwd, recorded: gemini });
+    await ctx.emitSerial('agent/created', { agent: reopened, source: 'resume' });
+    assert.deepEqual(reopened.model.current(), glm);
+    assert.equal(remembered()['sess-gone'], glmKey);
+
+    // 4. A blank session from before defaults were remembered can only hold an old default.
+    const legacy = createMockAgent({ id: 'sess-legacy', cwd, recorded: gemini });
+    await ctx.emitSerial('agent/created', { agent: legacy, source: 'resume' });
+    assert.deepEqual(legacy.model.current(), glm);
+
+    // 5. A model picked by hand in a blank session is kept, on reopen and on a default change.
+    const picked = createMockAgent({ id: 'sess-picked', cwd });
+    await ctx.emitSerial('agent/created', { agent: picked, source: 'create' });
+    const repicked = createMockAgent({ id: 'sess-picked', cwd, recorded: kimi });
+    await ctx.emitSerial('agent/created', { agent: repicked, source: 'resume' });
+    await controller.refreshBlankLiveSessions();
+    assert.equal(repicked._selectCalls.length, 0);
+    // A pick older than the bookkeeping cannot be told from an old default, so gives way to it.
+    const oldPick = createMockAgent({ id: 'sess-old-pick', cwd, recorded: kimi });
+    await ctx.emitSerial('agent/created', { agent: oldPick, source: 'resume' });
+    assert.deepEqual(oldPick.model.current(), glm);
+
+    // 6. Once a session has sent a request it is left alone, and no longer remembered.
+    const started = createMockAgent({ id: 'sess-live', cwd, recorded: glm, hasRequest: true });
+    await ctx.emitSerial('agent/created', { agent: started, source: 'resume' });
+    await store.writeChain;
+    assert.equal(started._selectCalls.length, 0);
+    assert.equal(remembered()['sess-live'], undefined);
+
+    // 7. A scheduled delivery into a session that never ran follows the defaults as well.
+    const scheduled = createMockAgent({ id: 'sess-sched', cwd, recorded: gemini });
+    await ctx.runWaterfall('schedule/resolve-agent', 'sess-sched', async () => scheduled);
+    assert.deepEqual(scheduled.model.current(), glm);
+    const reminded = createMockAgent({ id: 'sess-reminded', cwd, recorded: gemini });
+    ctx.emitSync('agent/inbox/inserted', {
+      agent: reminded,
+      message: {
+        source: { kind: 'schedule' },
+        content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nschedule_id_json: "sched-none"' }],
+      },
+    });
+    assert.deepEqual(reminded.model.current(), glm);
+
+    // 8. Abandoned blank sessions leave the record oldest first.
+    controller.maxTrackedSessions = 3;
+    for (const id of ['sess-a', 'sess-b', 'sess-c', 'sess-d']) {
+      await ctx.emitSerial('agent/created', { agent: createMockAgent({ id, cwd }), source: 'create' });
+    }
+    const ids = Object.keys(remembered());
+    assert.equal(ids.length, 3);
+    assert.deepEqual(ids, ['sess-b', 'sess-c', 'sess-d']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('config keeps the defaults applied to blank sessions and drops malformed entries', () => {
+  const key = selectionKey({ provider: ' magpie ', model: ' zhipu/glm-5.4 ', reasoningEffort: 'high' });
+  assert.equal(key, 'magpie/zhipu/glm-5.4@high');
+  assert.equal(selectionKey({ provider: 'magpie', model: 'zhipu/glm-5.4' }), 'magpie/zhipu/glm-5.4');
+  assert.equal(selectionKey(null), '');
+
+  const cfg = normalizeConfig({
+    appliedDefaults: { 'session-a': key, '': key, 'session-b': 42, 'session-c': '' },
+  });
+  assert.deepEqual(cfg.appliedDefaults, { 'session-a': key });
+
+  // The record survives a save and a load, like the rules do.
+  assert.deepEqual(normalizeConfig(JSON.parse(JSON.stringify(cfg))).appliedDefaults, { 'session-a': key });
 });
 
 test('resolution preview resolves a workspace the way live sessions do', async () => {

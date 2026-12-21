@@ -54,6 +54,17 @@ export function sameSelection(a, b) {
 }
 
 /**
+ * Compact identity of a selection for bookkeeping: `provider/model`, plus `@effort` when set.
+ * @param {unknown} raw
+ * @returns {string} empty when the value is not a selection
+ */
+export function selectionKey(raw) {
+  const sel = normalizeSelection(raw);
+  if (!sel) return '';
+  return `${sel.provider}/${sel.model}${sel.reasoningEffort ? `@${sel.reasoningEffort}` : ''}`;
+}
+
+/**
  * Normalize filesystem path for stable cross-platform comparison.
  * Strips trailing slashes (except root '/') and normalizes separators.
  * @param {unknown} raw
@@ -85,6 +96,9 @@ export function createEmptyConfig() {
     workspaces: {},
     schedules: {},
     modelReasoningDefaults: {},
+    // Bookkeeping rather than a rule: which default each session that has not started
+    // received, by session id, so a model picked by hand can be told from it.
+    appliedDefaults: {},
   };
 }
 
@@ -147,6 +161,12 @@ export function normalizeConfig(raw) {
       const trimmedEffort = typeof effort === 'string' ? effort.trim() : '';
       if (!trimmedKey || !trimmedEffort || trimmedEffort === LEGACY_UNSET_REASONING_EFFORT) continue;
       base.modelReasoningDefaults[trimmedKey] = trimmedEffort;
+    }
+  }
+
+  if (raw.appliedDefaults && typeof raw.appliedDefaults === 'object') {
+    for (const [sessionId, key] of Object.entries(raw.appliedDefaults)) {
+      if (sessionId && typeof key === 'string' && key) base.appliedDefaults[sessionId] = key;
     }
   }
 
