@@ -160,7 +160,7 @@ const CSS_TEXT = `
 
 .dsh-dm-select-effort {
   min-width: 96px;
-  max-width: 160px;
+  max-width: 210px;
 }
 
 .dsh-dm-select:focus-visible {

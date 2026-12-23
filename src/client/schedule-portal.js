@@ -17,6 +17,7 @@
  */
 
 import { describeInheritLabels } from './api.js';
+import { t, useLocale } from './i18n.js';
 
 const HEADER_MOUNT_ATTR = 'data-dsh-dm-mount';
 const HEADER_MOUNT_VAL = 'schedule-header';
@@ -102,6 +103,7 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
 
   return function SchedulePortalHost() {
     const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const locale = useLocale(React);
     const [mounts, setMounts] = React.useState({ headerHost: null, editors: [] });
 
     // Holds a user-chosen model while composing a brand-new task (before it has a server-assigned ID).
@@ -244,7 +246,7 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
     const groups = snap.catalog?.groups || [];
     const scheduleDefSel = snap.config.scheduleDefault?.selection ?? null;
 
-    const inherit = describeInheritLabels(snap);
+    const inherit = describeInheritLabels(snap, locale);
     const portals = [];
 
     // Portal 1: Schedule page header — Schedule Global Default Model
@@ -254,7 +256,7 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
           h(
             'div',
             { className: 'dsh-dm-sched-header' },
-            h('span', { style: { fontWeight: 500 } }, '定时任务默认模型'),
+            h('span', { style: { fontWeight: 500 } }, t('scheduleDefaultModel', undefined, locale)),
             h(ModelPicker, {
               value: scheduleDefSel,
               groups,
@@ -292,7 +294,7 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
             h(
               'div',
               { className: 'dsh-dm-sched-editor-head' },
-              h('span', null, '运行模型'),
+              h('span', null, t('runModel', undefined, locale)),
             ),
             h(ModelPicker, {
               value: taskSelection,
@@ -313,8 +315,8 @@ export function createSchedulePortalComponent(React, ReactDOM, store, ModelPicke
               'div',
               { className: 'dsh-dm-hint' },
               isExisting
-                ? '修改后立即保存，无需点击任务的保存按钮。'
-                : '任务创建后将自动使用此处选择的模型。',
+                ? t('scheduleExistingHint', undefined, locale)
+                : t('scheduleNewHint', undefined, locale),
             ),
           ),
           host,

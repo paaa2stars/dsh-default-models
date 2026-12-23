@@ -10,12 +10,11 @@
  */
 
 import { formatSelectionShort } from './api.js';
+import { t, useLocale } from './i18n.js';
 import { openDefaultModelsSettings } from './settings-link.js';
 
 /** The pointer may cross the gap between a row and its panel this long before the panel closes. */
 const LEAVE_GRACE_MS = 200;
-
-const FAILURE_LABEL = '设置工作区默认模型失败';
 
 /** Marks a row with the id of the panel that lists it, so a panel finds its own rows. */
 const ROW_ATTR = 'data-dsh-dm-casc-row';
@@ -41,7 +40,7 @@ function focusWithoutScroll(element) {
  * @param {{ catalog?: { groups?: any[] }, config: any, workspaces: any[] }} snap - Client store snapshot.
  * @param {{ workspaceId: string, displayTitle?: string }} target
  */
-export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
+export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }, locale) {
   const groups = snap.catalog?.groups || [];
   const currentEntry = snap.config.workspaces?.[workspaceId];
   const currentSel = currentEntry?.selection ?? null;
@@ -63,7 +62,9 @@ export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
     nameCount.set(name, (nameCount.get(name) || 0) + 1);
   }
 
-  const rows = [{ key: 'inherit', label: '跟随全局默认', selected: currentSel === null, selection: null }];
+  const rows = [
+    { key: 'inherit', label: t('followGlobalDefault', undefined, locale), selected: currentSel === null, selection: null },
+  ];
   let previousProvider = null;
   for (const { group, model } of models) {
     const current = currentSel?.provider === group.id && currentSel.model === model.id;
@@ -84,7 +85,7 @@ export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
             efforts: [
               {
                 key: 'default',
-                label: '默认思考强度',
+                label: t('defaultReasoningEffort', undefined, locale),
                 selected: current && !currentSel.reasoningEffort,
                 selection,
               },
@@ -99,12 +100,16 @@ export function buildWorkspaceCascade(snap, { workspaceId, displayTitle }) {
     });
     previousProvider = group.id;
   }
-  rows.push({ key: 'settings', label: '在设置中打开…', separatorBefore: true, settings: true });
+  rows.push({ key: 'settings', label: t('openInSettings', undefined, locale), separatorBefore: true, settings: true });
 
   return {
     meta,
     rows,
-    summary: `默认模型 · ${currentSel ? formatSelectionShort(currentSel, groups) : '跟随全局'}`,
+    summary: t(
+      'workspaceMenuSummary',
+      { current: currentSel ? formatSelectionShort(currentSel, groups) : '' },
+      locale,
+    ),
   };
 }
 
@@ -416,6 +421,7 @@ export function createWorkspaceMenuEntry(React, Primitives, store, services) {
 
   return function WorkspaceDefaultModelRow({ target, dismiss }) {
     const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const locale = useLocale(React);
     const status = snap.status;
     const [open, setOpen] = React.useState(false);
 
@@ -425,10 +431,14 @@ export function createWorkspaceMenuEntry(React, Primitives, store, services) {
 
     const value = target?.value ?? {};
     const workspaceId = value.workspaceId;
-    const { meta, rows, summary } = buildWorkspaceCascade(snap, {
-      workspaceId,
-      displayTitle: value.displayTitle,
-    });
+    const { meta, rows, summary } = buildWorkspaceCascade(
+      snap,
+      {
+        workspaceId,
+        displayTitle: value.displayTitle,
+      },
+      locale,
+    );
 
     const pick = (row) => {
       // The menu closes on the pick, as it does for a native row; a failed save is reported afterwards.
@@ -436,11 +446,11 @@ export function createWorkspaceMenuEntry(React, Primitives, store, services) {
       if (row.settings) {
         // The settings page shows this workspace's row once it is open.
         if (services.openSettings()) store.requestReveal(workspaceId);
-        else services.notify('没能打开设置，请从侧栏打开「设置 → 默认模型」');
+        else services.notify(t('openSettingsFailed', undefined, locale));
         return;
       }
       store.setWorkspaceDefault(workspaceId, row.selection, meta).catch(() => {
-        services.notify(FAILURE_LABEL);
+        services.notify(t('workspaceSaveFailed', undefined, locale));
       });
     };
 

@@ -1,95 +1,95 @@
 # dsh-default-models
 
-面向 **DeepSeek Harness（DSH >= 0.3.0-rc.1）** 的精细化默认模型插件，按层级独立配置默认模型与思考强度。
+English | [简体中文](README.zh-CN.md)
 
-**English:** Default models adds layered default model routing to DeepSeek Harness: pin the global default, set per-workspace and per-schedule defaults, and give each model its own default reasoning effort. The more specific rule wins, and an unavailable model falls back to the next level instead of blocking a session. Configure it under **Settings → 默认模型 (Default models)**, in a workspace's context menu, or on the Automations page.
+Fine-grained default model routing for **DeepSeek Harness (DSH >= 0.3.0-rc.1)**. Configure default models and default reasoning effort independently at each layer, with full English and Simplified Chinese UI that automatically follows your DeepSeek Harness language.
 
-- npm 包：`dsh-default-models`
-- 许可证：[MIT](LICENSE)
-- 问题反馈：[GitHub Issues](https://github.com/paaa2stars/dsh-default-models/issues)
+- npm package: `dsh-default-models`
+- License: [MIT](LICENSE)
+- Issues: [GitHub Issues](https://github.com/paaa2stars/dsh-default-models/issues)
 
-## 功能
+## Features
 
-- **固定全局默认模型**：在「设置 → 默认模型」中为全局默认模型选择一个具体模型即可固定它，之后在会话中临时切换模型不会再改写全局默认；选择「跟随最近使用」则恢复 DSH 原生行为。
-- **每个工作区的默认模型**：在侧栏工作区的 `…` / 右键菜单里逐级选择「默认模型 › 模型 › 思考强度」，或用其中的「在设置中打开…」跳到「设置 → 默认模型」里该工作区的那一行。新会话与尚未开始对话的空白会话自动套用。
-- **定时任务默认模型与单个任务模型**：在「自动化任务」页面顶部设置定时任务默认模型，在任务编辑区为单个任务指定模型——无论是「自动化任务」页面的编辑区，还是右侧栏的任务页签（「设置 → 默认模型」中同样可以设置）。
-- **模型默认思考强度**：为每个支持思考强度的模型设置默认档位，未单独指定思考强度时自动生效。
+- **Pinned global default model**: Pick a specific model under **Settings → Default models** to pin it as the global default so temporary model switches inside a session will not overwrite it. Select **Follow recently used** to restore native DSH behavior.
+- **Per-workspace default model**: Open a workspace's `…` / right-click menu in the sidebar and cascade through **Default model › Model › Reasoning effort**, or choose **Open in Settings…** to jump straight to that workspace's row under **Settings → Default models**. Applied automatically to new sessions and blank sessions that have not started yet.
+- **Schedule default & per-task models**: Set a default model for all scheduled tasks in the header of the **Automations** page, and override the **Run model** for any individual task right in the task editor — both on the **Automations** page and in the right-sidebar task tab (all rules are also editable under **Settings → Default models**).
+- **Per-model default reasoning effort**: Choose a default reasoning effort for each model that supports it; applied automatically whenever reasoning effort is not explicitly chosen.
 
-## 优先级规则
+## Priority rules
 
 ```text
-单个定时任务模型 ＞ 定时任务默认模型 ＞ 工作区默认模型 ＞ 全局默认模型
-思考强度：手动选择 ＞ 模型默认思考强度 ＞ 供应商默认
+Per-task schedule model > Schedule default model > Workspace default model > Global default model
+Reasoning effort: Manual pick > Per-model default reasoning effort > Provider default
 ```
 
-- 若某个高优先级配置的模型已被删除或当前不可用，会自动告警并顺延回退至下一层级，不会阻塞会话或定时任务启动。
-- 每个会话只归属一个工作区：目录对应的工作区，没有则取最近的上级工作区。只套用该工作区自己的默认模型，未自定义的工作区跟随全局默认，不会继承上级工作区的默认模型。
-- 对于已有历史对话的普通会话，不会覆盖该会话已选定的模型；对于复用已有会话的定时任务，仅在配置了单个任务模型或定时任务默认模型时切换。
-- 尚未开始对话的空白会话一直跟随默认模型的变化，关掉后重新打开或重启 DeepSeek Harness 后也一样；在其中手动选过模型的会话保持你选的模型。定时任务投递到一个从未运行过的会话时，同样套用当前的默认模型。
+- If a model configured at a higher priority has been removed or is currently unavailable, the plugin logs a warning and falls back to the next tier instead of blocking a session or scheduled task.
+- Each session belongs to one workspace: the workspace owning its directory, or the closest registered workspace above it. Only that workspace's own rule applies — an uncustomized workspace follows the global default rather than inheriting an ancestor workspace's rule.
+- Existing regular conversations keep their selected model. For scheduled tasks reusing an existing session, the model switches only when a per-task or schedule default rule is configured.
+- Blank sessions with no sent messages keep following default model changes even after being closed and reopened or after DeepSeek Harness restarts; if you manually pick a model in a blank session, your choice is preserved. Scheduled tasks delivered to a session that has never run also pick up the current default model.
 
-## 安装
+## Installation
 
-### 从 npm 安装（推荐）
+### From npm (recommended)
 
-在 DSH 插件管理器中搜索「默认模型」，或运行：
+Search for **Default models** in the DSH Plugin Manager, or run:
 
 ```bash
 dsh plugin --profile desktop add dsh-default-models
 ```
 
-如果使用其他 profile，将 `desktop` 替换为对应名称。安装完成后重启 DeepSeek Harness，在「设置 → 默认模型」中配置。
+Replace `desktop` if you use another profile. Restart DeepSeek Harness after installation, then configure it under **Settings → Default models**.
 
-### 从源码安装
+### From source
 
-无需手工修改 DSH 配置，也不含任何本机绝对路径，克隆后直接运行：
+No manual DSH config edits or hardcoded local paths are needed — clone the repository and run:
 
 ```bash
 bash scripts/install.sh
 ```
 
-可选参数：
+Optional flags:
 
 ```bash
-# 指定目标 profile（默认自动探测：优先 desktop，其次 web）
+# Target a specific profile (auto-detected by default: desktop first, then web)
 bash scripts/install.sh --profile desktop
 
-# 仅预览操作不写入
+# Preview actions without writing files
 bash scripts/install.sh --dry-run
 ```
 
-安装完成后重启 DeepSeek Harness 即可生效。
+Restart DeepSeek Harness after installation for changes to take effect.
 
-## 数据与卸载
+## Data & uninstall
 
-### 本地读取与写入
+### Local reads and writes
 
-- 所有规则以原子写入保存在 `$DSH_HOME/storages/default-models.json`（默认 `~/.dsh/storages/default-models.json`），文件权限为仅当前用户可读写。同一文件还记有每个尚未开始对话的会话套用的是哪条默认模型（会话 ID 与模型），只用来把它和手动选择的模型区分开；会话开始对话后即删除，至多保留 500 条。
-- 插件通过 DSH 内置服务读取模型目录、工作区和定时任务状态，不读取其他文件。
-- 插件不读取也不保存 API Key、Token 或 Cookie。
+- All rules are persisted atomically to `$DSH_HOME/storages/default-models.json` (default: `~/.dsh/storages/default-models.json`) with owner-only file permissions. The same file tracks which default model was applied to each blank session (session ID and model) solely to distinguish plugin-applied defaults from manual picks; entries are deleted once a session starts and capped at 500.
+- The plugin reads model catalogs, workspaces, and scheduled tasks through built-in DSH services and does not read other local files.
+- The plugin never reads or stores API keys, tokens, or cookies.
 
-### 网络访问
+### Network access
 
-插件不连接任何第三方网络服务，也没有分析统计或远程日志上报。界面的 HTTP 请求仅访问当前 DSH 页面同源的插件 API。
+The plugin makes no third-party network connections and sends no telemetry or remote logs. UI HTTP requests only talk to the same-origin plugin API served by the current DSH instance.
 
-### 卸载
+### Uninstall
 
 ```bash
 dsh plugin --profile desktop remove dsh-default-models
 ```
 
-源码安装也可以使用仓库脚本：
+If you installed from source, you can also use the bundled script:
 
 ```bash
 bash scripts/uninstall.sh
-# 若需一并删除配置文件（~/.dsh/storages/default-models.json）
+# Also remove the config file (~/.dsh/storages/default-models.json)
 bash scripts/uninstall.sh --purge-config
 ```
 
-普通卸载保留 `$DSH_HOME/storages/default-models.json`，重新安装后规则继续生效。停用插件会停止默认模型路由并移除界面，但保留已保存的规则。
+A normal uninstall preserves `$DSH_HOME/storages/default-models.json` so your rules continue working if you reinstall later. Disabling the plugin stops default model routing and removes its UI while keeping saved rules intact.
 
-## 开发与测试
+## Development & testing
 
-零外部依赖，直接使用 Node.js（>= 20）即可构建与测试：
+Zero external dependencies — build and test directly with Node.js (>= 20):
 
 ```bash
 npm run build
@@ -98,10 +98,10 @@ npm run check
 npm pack --dry-run
 ```
 
-`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`prepack` 会在 `npm pack` 和 `npm publish` 前自动构建，保证发布包中的 `lib/` 与源码一致。
+`npm run check` rebuilds `lib/`, runs syntax checks, and executes the full unit test suite. `prepack` automatically runs the build before `npm pack` and `npm publish` so `lib/` always matches the source.
 
-## 文档
+## Documentation
 
-- [更新日志](CHANGELOG.md)
-- [安全说明](SECURITY.md)
-- [发布与收录步骤](docs/PUBLISHING.md)
+- [Changelog (ZH)](CHANGELOG.md)
+- [Security](SECURITY.md)
+- [Publishing & market listing guide (ZH)](docs/PUBLISHING.md)

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Default models",
-    "description": "Adds layered default model routing for global, per-workspace, and per-schedule use, plus per-model default reasoning effort. Open Settings → 默认模型 (Default models), a workspace menu, or the Automations page to configure it. More specific rules win, and unavailable models fall back to the next level instead of blocking a session. Existing conversations keep their selected model unless a schedule rule applies. Disabling the plugin stops its routing and removes its UI while preserving saved rules."
+    "description": "Adds layered default model routing for global, per-workspace, and per-schedule use, plus per-model default reasoning effort. Open Settings → Default models, a workspace menu, or the Automations page to configure it. More specific rules win, and unavailable models fall back to the next level instead of blocking a session. Existing conversations keep their selected model unless a schedule rule applies. Disabling the plugin stops its routing and removes its UI while preserving saved rules."
   }
 }

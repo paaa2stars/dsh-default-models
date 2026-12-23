@@ -9,17 +9,26 @@
  * opened at all, the caller is told.
  */
 
-/** Label of this plugin's `settings.section`; its navigation row carries the same text. */
-export const SECTION_LABEL = '默认模型';
+import { LOCALE_STRINGS, t } from './i18n.js';
+
+/** Label of this plugin's `settings.section` in the active UI language. */
+export function getSectionLabel(locale) {
+  return t('sectionTitle', undefined, locale);
+}
 
 /** How long the settings navigation is awaited after the panel was asked to open. */
 const NAVIGATION_WAIT_MS = 2000;
 
 function navigationRow() {
+  const activeLabel = getSectionLabel();
+  const knownLabels = new Set([activeLabel, LOCALE_STRINGS.zh.sectionTitle, LOCALE_STRINGS.en.sectionTitle]);
+  let fallback = null;
   for (const button of document.querySelectorAll('nav button')) {
-    if (button.textContent.trim() === SECTION_LABEL) return button;
+    const label = button.textContent.trim();
+    if (label === activeLabel) return button;
+    if (!fallback && knownLabels.has(label)) fallback = button;
   }
-  return null;
+  return fallback;
 }
 
 /**

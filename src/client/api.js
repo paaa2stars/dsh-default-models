@@ -4,6 +4,8 @@
  * and Web deployments, inheriting DSH's native authentication automatically.
  */
 
+import { t } from './i18n.js';
+
 const API_BASE = 'dsh-default-models/api';
 
 export function makeClientModelKey(provider, model) {
@@ -83,24 +85,27 @@ export function getPinnedGlobal(config) {
   return gd?.enabled && gd?.selection ? gd.selection : null;
 }
 
-export function describeInheritLabels(snap) {
+export function describeInheritLabels(snap, locale) {
   const groups = snap.catalog?.groups || [];
   const pinned = getPinnedGlobal(snap.config);
   const effectiveGlobal = pinned || snap.hostDefault || null;
   const scheduleDefault = snap.config?.scheduleDefault?.selection ?? null;
 
-  const withModel = (text, sel) => (sel ? `${text}：${formatSelection(sel, groups)}` : text);
-  const workspaceChain = '跟随工作区 / 全局默认';
+  const colon = t('colon', undefined, locale);
+  const withModel = (text, sel) => (sel ? `${text}${colon}${formatSelection(sel, groups)}` : text);
+  const workspaceChain = t('followWorkspaceOrGlobal', undefined, locale);
 
   return {
     // Option inside the global picker meaning "don't pin".
-    globalUnpinned: withModel('跟随最近使用', pinned ? null : snap.hostDefault),
+    globalUnpinned: withModel(t('followRecent', undefined, locale), pinned ? null : snap.hostDefault),
     // Workspace rows: fall back to the global default.
-    workspace: withModel('跟随全局默认', effectiveGlobal),
+    workspace: withModel(t('followGlobalDefault', undefined, locale), effectiveGlobal),
     // Schedule default: falls back to the task's workspace default, then global.
     scheduleDefault: workspaceChain,
     // Single schedule task: falls back to the schedule default, else workspace / global.
-    scheduleTask: scheduleDefault ? withModel('跟随定时任务默认', scheduleDefault) : workspaceChain,
+    scheduleTask: scheduleDefault
+      ? withModel(t('followScheduleDefault', undefined, locale), scheduleDefault)
+      : workspaceChain,
   };
 }
 

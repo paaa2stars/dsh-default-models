@@ -10,9 +10,10 @@
  *      mounted in `shell.overlay`.
  */
 
+import { attachLocale } from './i18n.js';
 import { createClientStore } from './api.js';
 import { ensureStyles } from './styles.js';
-import { SECTION_LABEL } from './settings-link.js';
+import { getSectionLabel } from './settings-link.js';
 import { createModelPickerComponent } from './model-picker.js';
 import { mountWorkspaceMenu } from './workspace-menu.js';
 import { createSchedulePortalComponent } from './schedule-portal.js';
@@ -29,6 +30,20 @@ export function createClientPlugin(React, ReactDOM, Primitives) {
     apply(ctx) {
       const disposeStyles = ensureStyles();
       ctx.effect?.(() => disposeStyles);
+
+      // Attach DSH's client locale service when available so all UI follows the active language.
+      const directLocale = ctx.get?.('locale') ?? ctx.locale;
+      if (directLocale) {
+        attachLocale(directLocale);
+        ctx.effect?.(() => () => attachLocale(null));
+      } else if (typeof ctx.inject === 'function') {
+        ctx.inject(['locale'], (scope) => {
+          const svc = scope?.locale ?? scope?.get?.('locale');
+          if (!svc) return;
+          attachLocale(svc);
+          scope.effect?.(() => () => attachLocale(null));
+        });
+      }
 
       const store = createClientStore(ctx);
       const ModelPicker = createModelPickerComponent(React);
@@ -73,7 +88,7 @@ export function createClientPlugin(React, ReactDOM, Primitives) {
               name: 'settings.section',
               id: 'default-models',
               order: 12,
-              label: () => SECTION_LABEL,
+              label: () => getSectionLabel(),
             },
             SettingsPanel,
           ),

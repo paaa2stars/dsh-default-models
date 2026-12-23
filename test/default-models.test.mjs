@@ -19,10 +19,28 @@ import { extractScheduleIdsFromMessage, findTasksForSession } from '../src/host/
 import { DefaultModelsController } from '../src/host/controller.js';
 import { API_PREFIX, createApiHandler } from '../src/host/routes.js';
 import { describeInheritLabels } from '../src/client/api.js';
+import { attachLocale, getLocaleCode, LOCALE_STRINGS } from '../src/client/i18n.js';
+import { createModelPickerComponent } from '../src/client/model-picker.js';
 import { createSchedulePortalComponent } from '../src/client/schedule-portal.js';
 import { buildWorkspaceCascade, createWorkspaceMenuEntry } from '../src/client/workspace-menu.js';
-import { SECTION_LABEL, openDefaultModelsSettings } from '../src/client/settings-link.js';
+import { getSectionLabel, openDefaultModelsSettings } from '../src/client/settings-link.js';
 import { createSettingsPanelComponent } from '../src/client/settings-panel.js';
+
+function createMockLocaleService(initial = 'zh-CN') {
+  let active = initial;
+  const listeners = new Set();
+  return {
+    getSnapshot: () => ({ active }),
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    setActive(next) {
+      active = next;
+      for (const fn of listeners) fn();
+    },
+  };
+}
 
 // --- Helpers for mocking Cordis host context & HTTP req/res ---
 
@@ -1013,6 +1031,15 @@ test('package metadata is ready for npm and DSH plugin manager display', () => {
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
   assert.ok(pkg.files.includes('icon.svg'));
   assert.ok(pkg.files.includes('locale/'));
+  assert.ok(pkg.files.includes('README.md'));
+  assert.ok(pkg.files.includes('README.zh-CN.md'));
+
+  const readmeEn = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readmeZh = readFileSync(new URL('../README.zh-CN.md', import.meta.url), 'utf8');
+  assert.ok(readmeEn.includes('[简体中文](README.zh-CN.md)'), 'English README should link to Chinese README');
+  assert.ok(readmeZh.includes('[English](README.md)'), 'Chinese README should link to English README');
+  assert.ok(readmeEn.includes('Settings → Default models'), 'English README should use English UI path');
+  assert.ok(readmeZh.includes('设置 → 默认模型'), 'Chinese README should use Chinese UI path');
 
   const en = JSON.parse(readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'));
   const zh = JSON.parse(readFileSync(new URL('../locale/zh.json', import.meta.url), 'utf8'));
@@ -1020,6 +1047,7 @@ test('package metadata is ready for npm and DSH plugin manager display', () => {
   assert.equal(zh.meta.title, '默认模型');
   assert.ok(en.meta.description.length > 80);
   assert.ok(zh.meta.description.length > 80);
+  assert.ok(!/[\u4e00-\u9fff]/.test(en.meta.description), 'English locale metadata should not contain Chinese');
   // Locale copy must use the same terms as the UI it describes.
   assert.ok(!zh.meta.description.includes('推理强度'), 'locale copy should say 思考强度');
   assert.ok(!zh.meta.description.includes('服务商'), 'locale copy should say 供应商');
@@ -1035,7 +1063,7 @@ test('package metadata is ready for npm and DSH plugin manager display', () => {
  * Load the built client bundle the way the DSH page does and apply it to a mock Client
  * context. `fetchImpl` stands in for the plugin API; `React` defaults to inert elements.
  */
-function loadBuiltClient({ fetchImpl, React } = {}) {
+function loadBuiltClient({ fetchImpl, React, localeService } = {}) {
   const clientCode = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
   let registered = null;
   vm.runInNewContext(clientCode, {
@@ -1048,6 +1076,7 @@ function loadBuiltClient({ fetchImpl, React } = {}) {
     },
     document: {
       baseURI: 'http://127.0.0.1:3080/',
+      documentElement: { lang: '' },
       getElementById: () => null,
       createElement: () => ({ id: '', textContent: '', remove() {} }),
       head: { appendChild() {} },
@@ -1070,11 +1099,17 @@ function loadBuiltClient({ fetchImpl, React } = {}) {
   const registeredSlots = [];
   const registeredMenus = [];
   const mockClientCtx = {
+    get(key) {
+      if (key === 'locale') return localeService ?? null;
+      return null;
+    },
     effect(fn) {
       if (typeof fn === 'function') fn();
     },
     inject(deps, cb) {
       const scope = {
+        get: (key) => mockClientCtx.get(key),
+        locale: localeService ?? undefined,
         effect(fn) {
           if (typeof fn === 'function') fn();
         },
@@ -1104,10 +1139,17 @@ function loadBuiltClient({ fetchImpl, React } = {}) {
 }
 
 test('built lib/client.js loads via window.__ModuleLoader__ and wires official UI slots', () => {
-  const { clientCode, registeredSlots, registeredMenus } = loadBuiltClient();
+  const localeService = createMockLocaleService('zh-CN');
+  const { clientCode, registeredSlots, registeredMenus } = loadBuiltClient({ localeService });
   // The section's label is what the Workspace menu looks for in the settings navigation.
   const section = registeredSlots.find((s) => s.name === 'settings.section' && s.id === 'default-models');
   assert.ok(section);
+  assert.equal(section.label(), '默认模型');
+  localeService.setActive('en-US');
+  assert.equal(section.label(), 'Default models');
+  localeService.setActive('ja');
+  assert.equal(section.label(), 'Default models');
+  localeService.setActive('zh-TW');
   assert.equal(section.label(), '默认模型');
   assert.ok(registeredSlots.some((s) => s.name === 'settings.section.icon' && s.id === 'default-models'));
   assert.ok(registeredSlots.some((s) => s.name === 'shell.overlay'));
@@ -1123,6 +1165,7 @@ test('built lib/client.js loads via window.__ModuleLoader__ and wires official U
     assert.ok(!clientCode.includes(gone), `client bundle should no longer contain ${gone}`);
   }
   assert.ok(clientCode.includes('在设置中打开…'));
+  assert.ok(clientCode.includes('Open in Settings…'));
   // Terminology consistency checks across built client bundle
   assert.ok(clientCode.includes('供应商默认'), 'client copy should translate provider as 供应商');
   assert.ok(!clientCode.includes('服务商'), 'client copy should not mix 服务商');
@@ -1204,10 +1247,14 @@ function menuState(selection) {
 
 test('workspace cascade rows lead each model to its efforts, starting with the default one', () => {
   const selection = { provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'max' };
-  const { meta, rows, summary } = buildWorkspaceCascade(menuState(selection), {
-    workspaceId: 'ws-1',
-    displayTitle: 'alpha',
-  });
+  const { meta, rows, summary } = buildWorkspaceCascade(
+    menuState(selection),
+    {
+      workspaceId: 'ws-1',
+      displayTitle: 'alpha',
+    },
+    'zh',
+  );
   assert.equal(summary, '默认模型 · GLM-5.4 · Max');
   assert.deepEqual(meta, { path: '/repos/alpha', title: 'alpha' });
   assert.deepEqual(
@@ -1235,7 +1282,7 @@ test('workspace cascade rows lead each model to its efforts, starting with the d
   assert.equal(rows[5].settings, true);
 
   // Following the global default is the selected row while the workspace has no rule.
-  const inherit = buildWorkspaceCascade(menuState(null), { workspaceId: 'ws-1' });
+  const inherit = buildWorkspaceCascade(menuState(null), { workspaceId: 'ws-1' }, 'zh');
   assert.equal(inherit.summary, '默认模型 · 跟随全局');
   assert.equal(inherit.rows[0].selected, true);
   assert.ok(inherit.rows.slice(1).every((row) => !row.selected));
@@ -1243,14 +1290,26 @@ test('workspace cascade rows lead each model to its efforts, starting with the d
   const high = buildWorkspaceCascade(
     menuState({ provider: 'magpie', model: 'zhipu/glm-5.4', reasoningEffort: 'high' }),
     { workspaceId: 'ws-1' },
+    'zh',
   );
   assert.deepEqual(high.rows[3].efforts.map((effort) => effort.selected), [false, false, true, false]);
   // A rule naming only the model marks its default reasoning effort.
-  const bare = buildWorkspaceCascade(menuState({ provider: 'magpie', model: 'zhipu/glm-5.4' }), {
-    workspaceId: 'ws-1',
-  });
+  const bare = buildWorkspaceCascade(
+    menuState({ provider: 'magpie', model: 'zhipu/glm-5.4' }),
+    { workspaceId: 'ws-1' },
+    'zh',
+  );
   assert.deepEqual(bare.rows[3].efforts.map((effort) => effort.selected), [true, false, false, false]);
   assert.equal(bare.summary, '默认模型 · GLM-5.4');
+
+  // English locale labels
+  const enCascade = buildWorkspaceCascade(menuState(selection), { workspaceId: 'ws-1', displayTitle: 'alpha' }, 'en');
+  assert.equal(enCascade.summary, 'Default model · GLM-5.4 · Max');
+  assert.equal(enCascade.rows[0].label, 'Follow global default');
+  assert.equal(enCascade.rows[3].efforts[0].label, 'Default reasoning effort');
+  assert.equal(enCascade.rows[5].label, 'Open in Settings…');
+  const enInherit = buildWorkspaceCascade(menuState(null), { workspaceId: 'ws-1' }, 'en');
+  assert.equal(enInherit.summary, 'Default model · Follow global');
 });
 
 // --- Driving the menu row in a small tree ---
@@ -1624,7 +1683,8 @@ function createMenuPrimitives(h) {
  * Mount the workspace menu row over `state`, the way the host menu does, with a store that
  * records writes. Call `restore()` when done.
  */
-function openWorkspaceMenuRow({ selection = null, failSave = false } = {}) {
+function openWorkspaceMenuRow({ selection = null, failSave = false, locale = 'zh-CN' } = {}) {
+  attachLocale(createMockLocaleService(locale));
   const dom = installDomGlobals();
   const { React, mount } = createTreeReact();
   const store = {
@@ -1667,7 +1727,10 @@ function openWorkspaceMenuRow({ selection = null, failSave = false } = {}) {
     store,
     notices,
     events,
-    restore: dom.restore,
+    restore: () => {
+      attachLocale(null);
+      dom.restore();
+    },
     row: (label, scope = root) => scope.querySelectorAll('button').find((button) => button.textContent === label),
     levels: () => root.querySelectorAll('[role="menu"]'),
     labelsOf: (level) => rowsOf(level).map((button) => button.textContent),
@@ -1895,7 +1958,9 @@ test('workspace menu levels walk with the arrow keys as native submenus do', () 
  * `document` and animation frames for `openDefaultModelsSettings`: a settings navigation that
  * lists its rows from frame `rowsOnFrame` on, and the trigger button the shell would show.
  */
-function installSettingsDom({ rowsOnFrame = 0, trigger = null } = {}) {
+function installSettingsDom({ rowsOnFrame = 0, trigger = null, locale = 'zh-CN' } = {}) {
+  attachLocale(createMockLocaleService(locale));
+  const sectionLabel = getSectionLabel();
   const saved = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
   const frames = [];
   const clicked = [];
@@ -1906,11 +1971,14 @@ function installSettingsDom({ rowsOnFrame = 0, trigger = null } = {}) {
   };
   globalThis.document = {
     querySelectorAll: (selector) =>
-      selector === 'nav button' && frame >= rowsOnFrame ? [row('通用'), row(SECTION_LABEL)] : [],
+      selector === 'nav button' && frame >= rowsOnFrame
+        ? [row(locale.startsWith('zh') ? '通用' : 'General'), row(sectionLabel)]
+        : [],
     querySelector: () => trigger,
   };
   return {
     clicked,
+    sectionLabel,
     /** Run `count` animation frames, including the ones asked for while they run. */
     tick(count = 1) {
       for (let i = 0; i < count; i += 1) {
@@ -1919,6 +1987,7 @@ function installSettingsDom({ rowsOnFrame = 0, trigger = null } = {}) {
       }
     },
     restore() {
+      attachLocale(null);
       globalThis.document = saved.document;
       globalThis.requestAnimationFrame = saved.requestAnimationFrame;
     },
@@ -1942,7 +2011,7 @@ test('opening the settings page runs the shell command, then chooses this sectio
     await dom.tick(1);
     assert.deepEqual(dom.clicked, []);
     await dom.tick(2);
-    assert.deepEqual(dom.clicked, [SECTION_LABEL], 'only this section is chosen, once it is listed');
+    assert.deepEqual(dom.clicked, [dom.sectionLabel], 'only this section is chosen, once it is listed');
   } finally {
     dom.restore();
   }
@@ -1950,14 +2019,14 @@ test('opening the settings page runs the shell command, then chooses this sectio
 
 test('without the shell command, the settings trigger button at the sidebar foot is clicked', () => {
   const clicked = [];
-  const dom = installSettingsDom({ trigger: { click: () => clicked.push('trigger') } });
+  const dom = installSettingsDom({ trigger: { click: () => clicked.push('trigger') }, locale: 'en-US' });
   let opened;
   try {
     opened = openDefaultModelsSettings({ get: () => ({}) });
     dom.tick(1);
     assert.equal(opened, true);
     assert.deepEqual(clicked, ['trigger']);
-    assert.deepEqual(dom.clicked, [SECTION_LABEL]);
+    assert.deepEqual(dom.clicked, ['Default models']);
   } finally {
     dom.restore();
   }
@@ -2104,38 +2173,81 @@ test('describeInheritLabels reflects fallback chain consistently', () => {
     ],
   };
 
-  // Unpinned global + no schedule default
-  const unpinned = describeInheritLabels({
-    catalog,
-    hostDefault: { provider: 'deepseek', model: 'chat' },
-    config: {
-      globalDefault: { enabled: false, selection: null },
-      scheduleDefault: { selection: null },
+  // Unpinned global + no schedule default (zh)
+  const unpinned = describeInheritLabels(
+    {
+      catalog,
+      hostDefault: { provider: 'deepseek', model: 'chat' },
+      config: {
+        globalDefault: { enabled: false, selection: null },
+        scheduleDefault: { selection: null },
+      },
     },
-  });
+    'zh',
+  );
   assert.equal(unpinned.globalUnpinned, '跟随最近使用：Chat (DeepSeek)');
   assert.equal(unpinned.workspace, '跟随全局默认：Chat (DeepSeek)');
   assert.equal(unpinned.scheduleDefault, '跟随工作区 / 全局默认');
   assert.equal(unpinned.scheduleTask, '跟随工作区 / 全局默认');
 
-  // Pinned global (with explicit effort) + schedule default (no effort)
-  const pinned = describeInheritLabels({
-    catalog,
-    hostDefault: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
-    config: {
-      globalDefault: {
-        enabled: true,
-        selection: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
-      },
-      scheduleDefault: {
-        selection: { provider: 'deepseek', model: 'chat' },
+  // Pinned global (with explicit effort) + schedule default (no effort) (zh)
+  const pinned = describeInheritLabels(
+    {
+      catalog,
+      hostDefault: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+      config: {
+        globalDefault: {
+          enabled: true,
+          selection: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+        },
+        scheduleDefault: {
+          selection: { provider: 'deepseek', model: 'chat' },
+        },
       },
     },
-  });
+    'zh',
+  );
   assert.equal(pinned.globalUnpinned, '跟随最近使用');
   assert.equal(pinned.workspace, '跟随全局默认：V4 (DeepSeek) · 高');
   assert.equal(pinned.scheduleDefault, '跟随工作区 / 全局默认');
   assert.equal(pinned.scheduleTask, '跟随定时任务默认：Chat (DeepSeek)');
+
+  // English inherit labels
+  const unpinnedEn = describeInheritLabels(
+    {
+      catalog,
+      hostDefault: { provider: 'deepseek', model: 'chat' },
+      config: {
+        globalDefault: { enabled: false, selection: null },
+        scheduleDefault: { selection: null },
+      },
+    },
+    'en',
+  );
+  assert.equal(unpinnedEn.globalUnpinned, 'Follow recently used: Chat (DeepSeek)');
+  assert.equal(unpinnedEn.workspace, 'Follow global default: Chat (DeepSeek)');
+  assert.equal(unpinnedEn.scheduleDefault, 'Follow workspace / global default');
+  assert.equal(unpinnedEn.scheduleTask, 'Follow workspace / global default');
+
+  const pinnedEn = describeInheritLabels(
+    {
+      catalog,
+      hostDefault: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+      config: {
+        globalDefault: {
+          enabled: true,
+          selection: { provider: 'deepseek', model: 'v4', reasoningEffort: 'high' },
+        },
+        scheduleDefault: {
+          selection: { provider: 'deepseek', model: 'chat' },
+        },
+      },
+    },
+    'en',
+  );
+  assert.equal(pinnedEn.globalUnpinned, 'Follow recently used');
+  assert.equal(pinnedEn.workspace, 'Follow global default: V4 (DeepSeek) · 高');
+  assert.equal(pinnedEn.scheduleTask, 'Follow schedule default: Chat (DeepSeek)');
 });
 
 // --- Schedule page Portal (schedule-portal.js) ---
@@ -2438,5 +2550,236 @@ test('schedule portal keeps the page header, and gives the page and Sidebar tab 
     globalThis.window = prevWindow;
     globalThis.requestAnimationFrame = prevRAF;
     delete globalThis.MutationObserver;
+  }
+});
+
+// --- English UI & i18n coverage ---
+
+test('i18n dictionaries have identical keys and every UI surface renders clean English under en locale', async () => {
+  assert.deepEqual(Object.keys(LOCALE_STRINGS.zh).sort(), Object.keys(LOCALE_STRINGS.en).sort());
+
+  const localeSvc = createMockLocaleService('en-US');
+  attachLocale(localeSvc);
+  try {
+    assert.equal(getLocaleCode(), 'en');
+    assert.equal(getSectionLabel(), 'Default models');
+
+    // Collect all rendered text + aria/title attributes from a fake React tree.
+    function collectStrings(node, out = []) {
+      if (node === null || node === undefined || typeof node === 'boolean') return out;
+      if (typeof node === 'string' || typeof node === 'number') {
+        out.push(String(node));
+        return out;
+      }
+      if (Array.isArray(node)) {
+        for (const child of node) collectStrings(child, out);
+        return out;
+      }
+      if (typeof node === 'object') {
+        if (typeof node.props?.['aria-label'] === 'string') out.push(node.props['aria-label']);
+        if (typeof node.props?.title === 'string') out.push(node.props.title);
+        collectStrings(node.props?.children, out);
+      }
+      return out;
+    }
+
+    // 1. Settings page in English (including error, hostOutdated, customized workspace/schedule/reasoning)
+    const React = createFakeReact();
+    const ModelPicker = createModelPickerComponent(React);
+    const state = {
+      status: 'ready',
+      savingKey: null,
+      error: 'network down',
+      errorSource: 'save',
+      clientVersion: '0.9.0',
+      hostVersion: '0.8.1',
+      hostOutdated: true,
+      revealRequest: null,
+      workspaces: [
+        { id: 'ws-1', title: 'alpha', path: '/repos/alpha' },
+        { id: 'ws-2', title: 'beta', path: '/repos/beta' },
+      ],
+      schedules: [
+        { id: 'sched-1', title: 'Daily Job', cwd: '/repos/alpha', status: 'active' },
+        { id: 'sched-2', title: 'Paused Job', cwd: '/repos/beta', status: 'paused' },
+      ],
+      catalog: {
+        groups: [
+          {
+            id: 'antigravity',
+            name: 'Antigravity',
+            models: [
+              {
+                id: 'gemini-4-neon',
+                name: 'Gemini Neon',
+                reasoning: {
+                  efforts: [
+                    { id: 'low', name: 'Low' },
+                    { id: 'high', name: 'High' },
+                  ],
+                  defaultEffort: 'high',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      hostDefault: { provider: 'antigravity', model: 'gemini-4-neon' },
+      adapterDefaultEfforts: { 'antigravity/gemini-4-neon': 'high' },
+      config: {
+        version: 1,
+        globalDefault: {
+          enabled: true,
+          selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'low' },
+        },
+        scheduleDefault: { selection: null },
+        workspaces: {
+          'ws-1': { path: '/repos/alpha', title: 'alpha', selection: { provider: 'gone', model: 'old' } },
+        },
+        schedules: {
+          'sched-1': {
+            title: 'Daily Job',
+            selection: { provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'deleted-tier' },
+          },
+        },
+        modelReasoningDefaults: { 'antigravity/gemini-4-neon': 'low' },
+      },
+    };
+    const store = {
+      subscribe: () => () => {},
+      getSnapshot: () => state,
+      load: async () => {},
+      setGlobalDefault: async () => {},
+      setScheduleDefault: async () => {},
+      setWorkspaceDefault: async () => {},
+      setScheduleTaskDefault: async () => {},
+      setModelReasoningDefault: async () => {},
+      clearReveal: () => {},
+    };
+
+    const Page = createSettingsPanelComponent(React, store, ModelPicker);
+    // Recursively expand function components so ModelPicker's strings are checked too.
+    function expandTree(node) {
+      if (Array.isArray(node)) return node.map(expandTree);
+      if (node && typeof node === 'object') {
+        if (typeof node.type === 'function') return expandTree(node.type(node.props));
+        return { ...node, props: { ...node.props, children: expandTree(node.props?.children) } };
+      }
+      return node;
+    }
+    const settingsTree = expandTree(React.__render(Page));
+    const settingsText = collectStrings(settingsTree).join('\n');
+    assert.ok(!/[\u4e00-\u9fff]/.test(settingsText), `English settings page should have no Chinese:\n${settingsText}`);
+    for (const expected of [
+      'Default models',
+      'General',
+      'Global default model',
+      'Schedule default model',
+      'Workspace default models',
+      '1 of 2 workspaces customized',
+      'Per-task schedule models',
+      '1 of 2 scheduled tasks customized',
+      'Active',
+      'Per-model default reasoning effort',
+      '1 of 1 model customized',
+      'Follow provider default: High',
+      'Default reasoning effort',
+      'old (gone · unavailable)',
+      'deleted-tier (unavailable)',
+      'Reset',
+      'Show all',
+      'Failed to save: network down',
+      'Plugin updated to v0.9.0',
+      'Model priority: Per-task schedule > Schedule default > Workspace default > Global default',
+      'Reasoning effort priority: Manual pick > Model default > Provider default',
+    ]) {
+      assert.ok(settingsText.includes(expected), `English settings page should include "${expected}"`);
+    }
+    React.__runEffectCleanup();
+
+    // 2. Workspace menu in English (including failure notices)
+    const menu = openWorkspaceMenuRow({ selection: null, failSave: true, locale: 'en-US' });
+    try {
+      const entry = menu.row('Default model · Follow global');
+      assert.ok(entry, 'workspace menu entry should render in English');
+      entry.focus();
+      entry.click();
+      assert.deepEqual(menu.labelsOf(menu.levels()[0]), [
+        'Follow global default',
+        'Gemini Neon (Antigravity)',
+        'Plain Chat',
+        'GLM-5.4',
+        'Gemini Neon (Magpie)',
+        'Open in Settings…',
+      ]);
+      menu.events.failOpen = true;
+      menu.row('Open in Settings…', menu.levels()[0]).click();
+      assert.equal(
+        menu.notices[0],
+        'Could not open Settings. Open Settings → Default models from the sidebar.',
+      );
+      entry.focus();
+      entry.click();
+      menu.row('Plain Chat', menu.levels()[0]).click();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(menu.notices[1], 'Failed to set workspace default model');
+    } finally {
+      menu.restore();
+    }
+
+    // 3. Schedule portal in English (page header + existing editor + new-task editor)
+    attachLocale(createMockLocaleService('en'));
+    const PortalReact = createFakeReact();
+    const PortalModelPicker = createModelPickerComponent(PortalReact);
+    const ReactDOM = { createPortal: (children, container, key) => ({ children, container, key }) };
+    const page = new FakeEl('section', { attrs: { 'data-testid': 'task-manager-page' } });
+    const heading = new FakeEl('div', { className: 'CDG4uW_pageHeading' });
+    const existingEditor = new FakeEl('fieldset', {
+      className: 'CDG4uW_taskEditor',
+      fiberProps: { task: { id: 'sched-1', title: 'Daily Job' }, hostActions: {}, onDelete() {} },
+    });
+    const newEditor = new FakeEl('fieldset', {
+      className: 'CDG4uW_taskEditor',
+      fiberProps: { task: null, hostActions: {}, onDelete() {} },
+    });
+    page.appendChild(heading);
+    page.appendChild(existingEditor);
+    page.appendChild(newEditor);
+    const body = new FakeEl('body');
+    body.appendChild(page);
+    const prevDoc = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevRAF = globalThis.requestAnimationFrame;
+    globalThis.document = {
+      body,
+      querySelector: (s) => body.querySelector(s),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+      createElement: (tag) => new FakeEl(tag),
+    };
+    globalThis.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    globalThis.window = { requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {} };
+    globalThis.requestAnimationFrame = (fn) => fn();
+    try {
+      const SchedulePortalHost = createSchedulePortalComponent(PortalReact, ReactDOM, store, PortalModelPicker);
+      PortalReact.__render(SchedulePortalHost);
+      const portalsTree = PortalReact.__render(SchedulePortalHost);
+      const portalText = portalsTree.props.children.map((p) => collectStrings(expandTree(p.children)).join('\n')).join('\n');
+      assert.ok(!/[\u4e00-\u9fff]/.test(portalText), `English schedule portal should have no Chinese:\n${portalText}`);
+      assert.ok(portalText.includes('Schedule default model'));
+      assert.ok(portalText.includes('Run model'));
+      assert.ok(portalText.includes("Saved immediately — no need to click the task's Save button."));
+      assert.ok(portalText.includes('Applied automatically once the task is created.'));
+      PortalReact.__runEffectCleanup();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWindow;
+      globalThis.requestAnimationFrame = prevRAF;
+      delete globalThis.MutationObserver;
+    }
+  } finally {
+    attachLocale(null);
   }
 });

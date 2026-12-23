@@ -3,6 +3,7 @@
  */
 
 import { getModelInfo } from './api.js';
+import { t, useLocale } from './i18n.js';
 
 const KEY_SEP = '\u0000';
 
@@ -32,6 +33,7 @@ export function createModelPickerComponent(React) {
     compact,
     onChange,
   }) {
+    const locale = useLocale(React);
     const selectedKey = encodeKey(value);
     const modelInfo = getModelInfo(value, groups);
     const efforts = modelInfo?.reasoning?.efforts ?? [];
@@ -74,12 +76,12 @@ export function createModelPickerComponent(React) {
           style: compact ? { minWidth: '150px', maxWidth: '220px', height: '28px' } : undefined,
           value: selectedKey,
           disabled,
-          'aria-label': '模型',
+          'aria-label': t('modelAria', undefined, locale),
           onChange: handleModelChange,
         },
         inheritLabel !== undefined ? h('option', { value: '' }, inheritLabel) : null,
         isOrphan
-          ? h('option', { value: selectedKey }, `${value.model} (${value.provider} · 已不可用)`)
+          ? h('option', { value: selectedKey }, t('orphanModel', { model: value.model, provider: value.provider }, locale))
           : null,
         (groups || []).map((group) =>
           h(
@@ -103,13 +105,13 @@ export function createModelPickerComponent(React) {
               style: compact ? { height: '28px' } : undefined,
               value: value?.reasoningEffort || '',
               disabled,
-              title: '思考强度',
-              'aria-label': '思考强度',
+              title: t('reasoningEffortLabel', undefined, locale),
+              'aria-label': t('reasoningEffortLabel', undefined, locale),
               onChange: handleEffortChange,
             },
-            h('option', { value: '' }, '默认思考强度'),
+            h('option', { value: '' }, t('defaultReasoningEffort', undefined, locale)),
             isOrphanEffort
-              ? h('option', { value: savedEffort }, `${savedEffort}（已不可用）`)
+              ? h('option', { value: savedEffort }, t('orphanEffort', { effort: savedEffort }, locale))
               : null,
             efforts.map((eff) => h('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
           )
