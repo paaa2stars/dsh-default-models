@@ -1,0 +1,53 @@
+name: Bug report
+description: Report an unexpected behavior or UI issue
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove personal paths, account IDs, credentials, or private conversation contents before submitting.
+        提交前请移除本机隐私路径、账号标识、凭据或私人会话内容。
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version / 插件版本
+      placeholder: e.g. 0.9.0
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DeepSeek Harness version / DSH 版本
+      placeholder: e.g. 0.3.0-rc.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & profile / 操作系统与 profile
+      placeholder: e.g. macOS 15, desktop
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: Describe the issue and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Additional context or logs / 补充信息或日志
+      description: Optional screenshots or redacted logs.
+    validations:
+      required: false

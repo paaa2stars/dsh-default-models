@@ -60,6 +60,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "node scripts/build.mjs",
+    "previews": "node scripts/render-previews.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "node scripts/build.mjs && node --check lib/index.js && node --check lib/client.js && node --test test/*.test.mjs"
   },

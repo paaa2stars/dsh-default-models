@@ -4,9 +4,19 @@
 
 面向 **DeepSeek Harness（DSH >= 0.3.0-rc.1）** 的精细化默认模型插件，按层级独立配置默认模型与思考强度；界面提供中英文版本，自动跟随 DeepSeek Harness 当前语言。
 
-- npm 包：`dsh-default-models`
+- 版本发布：[GitHub Releases](https://github.com/paaa2stars/dsh-default-models/releases)
 - 许可证：[MIT](LICENSE)
 - 问题反馈：[GitHub Issues](https://github.com/paaa2stars/dsh-default-models/issues)
+
+## 界面预览
+
+**设置 → 默认模型**
+
+![设置 → 默认模型](assets/preview-settings-zh.png)
+
+**工作区菜单（默认模型 › 模型 › 思考强度）**
+
+![工作区级联默认模型菜单](assets/preview-menu-zh.png)
 
 ## 功能
 
@@ -29,12 +39,12 @@
 
 ## 安装
 
-### 从 npm 安装（推荐）
+### 从 GitHub 安装（推荐）
 
-在 DSH 插件管理器中搜索「默认模型」，或运行：
+直接使用 DSH CLI 安装：
 
 ```bash
-dsh plugin --profile desktop add dsh-default-models
+dsh plugin --profile desktop add github:paaa2stars/dsh-default-models
 ```
 
 如果使用其他 profile，将 `desktop` 替换为对应名称。安装完成后重启 DeepSeek Harness，在「设置 → 默认模型」中配置。
@@ -44,6 +54,8 @@ dsh plugin --profile desktop add dsh-default-models
 无需手工修改 DSH 配置，也不含任何本机绝对路径，克隆后直接运行：
 
 ```bash
+git clone https://github.com/paaa2stars/dsh-default-models.git
+cd dsh-default-models
 bash scripts/install.sh
 ```
 
@@ -95,10 +107,11 @@ bash scripts/uninstall.sh --purge-config
 npm run build
 npm test
 npm run check
+npm run previews
 npm pack --dry-run
 ```
 
-`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`prepack` 会在 `npm pack` 和 `npm publish` 前自动构建，保证发布包中的 `lib/` 与源码一致。
+`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`npm run previews` 会使用 headless Chrome 直接基于 `src/client/` 和虚拟示例数据重新生成 `assets/` 下的中英文预览图（不含任何本机隐私信息）。`prepack` 会在 `npm pack` 和 `npm publish` 前自动构建，保证发布包中的 `lib/` 与源码一致。
 
 ## 文档
 

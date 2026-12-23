@@ -1,20 +1,26 @@
-# 安全说明
+# Security Policy / 安全说明
 
-## 支持版本
+## Supported Versions / 支持版本
 
-当前仅对最新的 `0.5.x` 版本提供安全修复。请先升级到最新版本，再确认问题是否仍然存在。
+Security fixes are provided for the latest release. Please upgrade to the latest release before confirming whether an issue persists.
 
-## 报告漏洞
+当前仅对最新发布版本提供安全修复。请先升级到最新版本，再确认问题是否仍然存在。
+
+## Reporting a Vulnerability / 报告漏洞
+
+Please report security vulnerabilities through [GitHub Private Vulnerability Reporting](https://github.com/paaa2stars/dsh-default-models/security/advisories/new). Do not disclose unpatched security issues in public issues.
 
 请通过 [GitHub 私密安全报告](https://github.com/paaa2stars/dsh-default-models/security/advisories/new) 提交漏洞细节，不要在公开 Issue 中披露尚未修复的安全问题。
 
-报告中请包含受影响的版本、DSH 版本、操作系统、最小复现步骤和实际影响。请先删除日志中的账号标识、会话内容和其他个人信息，不要附上真实凭据。
+Please include the affected plugin version, DeepSeek Harness version, OS, minimal reproduction steps, and impact. Redact account identifiers, conversation contents, credentials, and any other personal data before attaching logs.
 
-## 数据边界
+报告中请包含受影响的插件版本、DSH 版本、操作系统、最小复现步骤和实际影响。请先删除日志中的账号标识、会话内容和其他个人信息，不要附上真实凭据。
 
-- 插件只保存默认模型、工作区、定时任务和思考强度规则，以及每个尚未开始对话的会话套用了哪条默认模型（会话 ID 与模型），不读取或保存 API Key、Token、Cookie。
-- 规则以原子写入保存在 `$DSH_HOME/storages/default-models.json`，文件权限为仅当前用户可读写。
-- 插件通过 DSH 内置服务读取模型、工作区和定时任务状态，不连接额外的第三方网络服务。
-- 浏览器的 HTTP 请求仅访问当前 DSH 页面同源的插件 API。
+## Data Boundaries / 数据边界
 
-配置和卸载行为见 [README](README.md#数据与卸载)。
+- The plugin only stores default model, workspace, schedule, and reasoning-effort rules, plus which default model was applied to each blank session (session ID and model). It never reads or stores API keys, tokens, or cookies.
+- Rules are persisted atomically to `$DSH_HOME/storages/default-models.json` with owner-only permissions.
+- The plugin reads model catalogs, workspaces, and schedules via built-in DSH services and makes no third-party network connections.
+- Browser HTTP requests only target the same-origin plugin API served by the current DSH instance.
+
+See [README.md](README.md#data--uninstall) / [README.zh-CN.md](README.zh-CN.md#数据与卸载) for storage and uninstall details.

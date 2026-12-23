@@ -4,9 +4,19 @@ English | [简体中文](README.zh-CN.md)
 
 Fine-grained default model routing for **DeepSeek Harness (DSH >= 0.3.0-rc.1)**. Configure default models and default reasoning effort independently at each layer, with full English and Simplified Chinese UI that automatically follows your DeepSeek Harness language.
 
-- npm package: `dsh-default-models`
+- Releases: [GitHub Releases](https://github.com/paaa2stars/dsh-default-models/releases)
 - License: [MIT](LICENSE)
 - Issues: [GitHub Issues](https://github.com/paaa2stars/dsh-default-models/issues)
+
+## Preview
+
+**Settings → Default models**
+
+![Settings → Default models](assets/preview-settings-en.png)
+
+**Workspace context menu (`Default model › Model › Reasoning effort`)**
+
+![Workspace cascading default model menu](assets/preview-menu-en.png)
 
 ## Features
 
@@ -29,12 +39,12 @@ Reasoning effort: Manual pick > Per-model default reasoning effort > Provider de
 
 ## Installation
 
-### From npm (recommended)
+### From GitHub (recommended)
 
-Search for **Default models** in the DSH Plugin Manager, or run:
+Install directly with the DSH CLI:
 
 ```bash
-dsh plugin --profile desktop add dsh-default-models
+dsh plugin --profile desktop add github:paaa2stars/dsh-default-models
 ```
 
 Replace `desktop` if you use another profile. Restart DeepSeek Harness after installation, then configure it under **Settings → Default models**.
@@ -44,6 +54,8 @@ Replace `desktop` if you use another profile. Restart DeepSeek Harness after ins
 No manual DSH config edits or hardcoded local paths are needed — clone the repository and run:
 
 ```bash
+git clone https://github.com/paaa2stars/dsh-default-models.git
+cd dsh-default-models
 bash scripts/install.sh
 ```
 
@@ -95,10 +107,11 @@ Zero external dependencies — build and test directly with Node.js (>= 20):
 npm run build
 npm test
 npm run check
+npm run previews
 npm pack --dry-run
 ```
 
-`npm run check` rebuilds `lib/`, runs syntax checks, and executes the full unit test suite. `prepack` automatically runs the build before `npm pack` and `npm publish` so `lib/` always matches the source.
+`npm run check` rebuilds `lib/`, runs syntax checks, and executes the full unit test suite. `npm run previews` renders synthetic, privacy-free EN/ZH preview images into `assets/` directly from `src/client/` using headless Chrome. `prepack` automatically runs the build before `npm pack` and `npm publish` so `lib/` always matches the source.
 
 ## Documentation
 
