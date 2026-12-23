@@ -111,7 +111,7 @@ npm run previews
 npm pack --dry-run
 ```
 
-`npm run check` rebuilds `lib/`, runs syntax checks, and executes the full unit test suite. `npm run previews` renders synthetic, privacy-free EN/ZH preview images into `assets/` directly from `src/client/` using headless Chrome. `prepack` automatically runs the build before `npm pack` and `npm publish` so `lib/` always matches the source.
+`npm run check` rebuilds `lib/`, runs syntax checks, and executes the full unit test suite. `npm run previews` renders synthetic, privacy-free EN/ZH preview images into `assets/` directly from `src/client/` using headless Chrome. `prepack` automatically runs the build before packaging (`npm pack`) so `lib/` always matches the source.
 
 ## Documentation
 

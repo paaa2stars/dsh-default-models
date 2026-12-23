@@ -111,7 +111,7 @@ npm run previews
 npm pack --dry-run
 ```
 
-`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`npm run previews` 会使用 headless Chrome 直接基于 `src/client/` 和虚拟示例数据重新生成 `assets/` 下的中英文预览图（不含任何本机隐私信息）。`prepack` 会在 `npm pack` 和 `npm publish` 前自动构建，保证发布包中的 `lib/` 与源码一致。
+`npm run check` 会重新生成 `lib/`，执行语法检查和全部单元测试。`npm run previews` 会使用 headless Chrome 直接基于 `src/client/` 和虚拟示例数据重新生成 `assets/` 下的中英文预览图（不含任何本机隐私信息）。`prepack` 会在打包（`npm pack`）前自动构建，保证压缩包中的 `lib/` 与源码一致。
 
 ## 文档
 
