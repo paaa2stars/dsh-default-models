@@ -15,7 +15,7 @@ npm pack --dry-run
 
 1. 将 `paaa2stars/dsh-default-models` 设为 Public。
 2. 添加仓库简介，以及 `dsh-plugin`、`deepseek-harness` topics。
-3. 推送发布提交和 `v<version>` tag，并创建 GitHub Release。
+3. 推送发布提交和 `v<version>` tag，`.github/workflows/release.yml` 会自动校验版本、跑完 `npm run check`、打包 `dsh-default-models-<version>.tgz` 与 `SHA256SUMS.txt`，并自动创建/更新 GitHub Release 及附件。
 
 ## 3. 发布 npm
 

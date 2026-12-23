@@ -20,4 +20,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
-      - run: npm run check
+      - name: Build, syntax check, and unit tests
+        run: npm run check
+      - name: Verify committed lib/ matches source
+        run: git diff --exit-code lib/
+      - name: Dry-run package tarball
+        run: npm pack --dry-run
